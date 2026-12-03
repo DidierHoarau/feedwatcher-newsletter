@@ -133,3 +133,89 @@ The fixtures are dense, style-heavy reconstructions, so the increase over the
 previous sanitized payload is larger than the 10–30% expected for typical
 newsletters. The sanitized body still ends up 16% smaller than the raw sender
 HTML. The trade-off is intentional: layout fidelity on every served item.
+
+# Code review D — bound feed-serving work and archive size
+
+Before/after for the change that bounds `/rss/:id` work by the served window
+(bounded accessors + serialized-document cache) and paginates the HTML archive.
+The same script and fixture generator run against both revisions (the updated
+script is copied into the "before" worktree), so only the server code differs.
+`app.inject` timings include handler work but no network.
+
+## Environment
+
+- Node.js `v26.13.1`, Linux x64, CPU `Intel(R) N100`
+- Iterations 30, warmup 3 on every endpoint
+
+## Revisions
+
+- **Before**: `ef5c10e` (main, without this change).
+- **After**: `e1e8b48` (this change).
+
+## Scenario A — default catalogue
+
+1,000 records, 50 feeds, ~100 KB bodies; journal 95.63 MB. Each feed holds 20
+items, below the `FEED_MAX_ITEMS` cap, so the archive is a single page and the
+bounded window does not shrink the item count. The win here is the serialized
+document cache: repeated identical `/rss/:id` requests no longer rebuild or
+re-sanitize, and the conditional request is answered from the cached document.
+
+Latency in ms; bytes are the response body size.
+
+| Endpoint | Cold | p50 | p95 | Mean | Max | Bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| GET /rss/sender0 — before | 13.69 | 16.85 | 23.60 | 16.73 | 24.11 | 2,027,923 |
+| GET /rss/sender0 — after | 6.42 | 12.08 | 19.57 | 12.03 | 27.03 | 2,027,923 |
+| GET /rss/sender0/archive — before | 1.49 | 0.58 | 0.94 | 0.67 | 1.45 | 23,213 |
+| GET /rss/sender0/archive — after | 2.75 | 0.73 | 0.96 | 0.76 | 1.05 | 23,430 |
+| GET /rss/sender0/archive?page=2 — before | 1.13 | 0.55 | 1.14 | 0.97 | 10.09 | 23,213 |
+| GET /rss/sender0/archive?page=2 — after | 1.10 | 0.80 | 0.94 | 0.81 | 1.65 | 23,430 |
+| GET /rss/sender0 (If-None-Match) — before | 7.63 | 7.07 | 11.11 | 7.83 | 11.59 | 0 (304) |
+| GET /rss/sender0 (If-None-Match) — after | 0.88 | 0.30 | 0.39 | 0.31 | 0.43 | 0 (304) |
+
+The archive body is essentially unchanged (~1% larger, 23,213 → 23,430 bytes):
+with 20 items on a single page the pagination nav is not rendered, so only the
+page structure differs. The conditional GET drops from p95 11.11 ms to 0.39 ms
+because it now serves the cached document and its ETag instead of rebuilding.
+
+## Scenario B — one very large feed
+
+2,000 records in a single feed, ~10 KB bodies; journal 19.61 MB. This is the
+unbounded case the finding targets: before, `/archive` serialized all 2,000
+retained items into one 1.5 MB response, and `?page=2` ignored the query and
+returned the same full document.
+
+Latency in ms; bytes are the response body size.
+
+| Endpoint | Cold | p50 | p95 | Mean | Max | Bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| GET /rss/sender0 — before | 20.56 | 17.46 | 31.73 | 18.84 | 31.95 | 2,272,149 |
+| GET /rss/sender0 — after | 10.50 | 8.19 | 16.55 | 9.10 | 17.84 | 2,272,149 |
+| GET /rss/sender0/archive — before | 603.98 | 658.76 | 731.73 | 672.99 | 759.99 | 1,544,749 |
+| GET /rss/sender0/archive — after | 2.27 | 0.70 | 0.87 | 0.73 | 0.93 | 46,615 |
+| GET /rss/sender0/archive?page=2 — before | 691.59 | 657.77 | 725.15 | 668.30 | 729.04 | 1,544,749 |
+| GET /rss/sender0/archive?page=2 — after | 1.17 | 0.69 | 1.03 | 0.79 | 2.34 | 46,702 |
+| GET /rss/sender0 (If-None-Match) — before | 76.29 | 10.05 | 12.72 | 9.84 | 12.77 | 0 (304) |
+| GET /rss/sender0 (If-None-Match) — after | 0.57 | 0.22 | 0.30 | 0.23 | 0.33 | 0 (304) |
+
+The archive page drops from p95 731.73 ms / 1.54 MB to 0.87 ms / 46.6 KB
+(`FEED_ARCHIVE_PAGE_SIZE` default 50, so 2,000 items → 40 pages); page 2 now
+serves only its own 50 items instead of the whole 2,000-item document.
+`/rss/sender0` p95 halves (31.73 → 16.55 ms): the bounded accessor copies only
+the served 200-item window instead of the full 2,000-item array, and repeated
+requests hit the serialized-document cache.
+
+## Memory
+
+| Scenario | Revision | RSS after init | Peak RSS | Peak heap |
+| --- | --- | --- | --- | --- |
+| A (default) | before `ef5c10e` | 371.88 MB | 568.51 MB | 224.93 MB |
+| A (default) | after `e1e8b48` | 350.71 MB | 562.15 MB | 223.80 MB |
+| B (large feed) | before `ef5c10e` | 177.82 MB | 753.79 MB | 353.21 MB |
+| B (large feed) | after `e1e8b48` | 177.64 MB | 419.37 MB | 115.23 MB |
+
+In scenario B the before revision's peak (754 MB) came from serializing the
+entire 2,000-item archive per request; the after revision peaks at 419 MB
+because only one 46 KB page is built and the document cache holds the ~2.3 MB
+`/rss/sender0` document. The cache is bounded (32 MiB / 128 entries), so it
+cannot grow without limit; retention still bounds the underlying journal.
