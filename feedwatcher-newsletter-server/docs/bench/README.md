@@ -29,12 +29,13 @@ change; the cap scales `/rss/<id>` cost with the served window rather than the
 retained journal.
 
 Endpoints measured: `/rss/` JSON, `/rss/` HTML, `/rss/opml`, the largest feed
-(`/rss/sender0`), one `/view/<itemId>` page, and one conditional
-`If-None-Match` request for `/rss/sender0` (the ETag of a priming request is
-reused). Each endpoint gets one cold request, `--warmup` warmups and
+(`/rss/sender0`), the first and second pages of its HTML archive
+(`/rss/sender0/archive` and `?page=2`), one `/view/<itemId>` page, and one
+conditional `If-None-Match` request for `/rss/sender0` (the ETag of a priming
+request is reused). Each endpoint gets one cold request, `--warmup` warmups and
 `--iterations` measured requests; the report lists cold, p50, p95, mean and max
-in milliseconds. `process.memoryUsage()` is sampled after init and on every
-request; the peak RSS/heap is reported.
+in milliseconds plus the response body size in bytes. `process.memoryUsage()` is
+sampled after init and on every request; the peak RSS/heap is reported.
 
 ## Environment
 

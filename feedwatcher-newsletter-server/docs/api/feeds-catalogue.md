@@ -148,9 +148,10 @@ advertises support and the body exceeds 1 KiB.
   `Newsletters` folder outline, ordered by `(title, feedId)`.
 - `GET /rss/:id` is the bounded feed window: it serves at most the newest
   `FEED_MAX_ITEMS` emails of the feed.
-- `GET /rss/:id/archive` is the per-feed HTML archive: it lists **every
-  retained** email (subject, date, sender, summary), newest first, and is
-  linked from the HTML index and from `/view/:emailId`.
+- `GET /rss/:id/archive` is the per-feed HTML archive: a paginated listing
+  (newest first, `FEED_ARCHIVE_PAGE_SIZE` per page, `?page=`) of the feed's
+  retained emails (subject, date, sender, summary), linked from the HTML index
+  and from `/view/:emailId`. Each request returns one bounded page.
 - `GET /view/:emailId` permalinks every retained email.
 - `GET /manage` is the server-rendered curation page behind the same auth
   scope; its saves and `PUT /api/feeds/settings` immediately change the
@@ -163,7 +164,8 @@ advertises support and the body exceeds 1 KiB.
 `FEED_MAX_ITEMS` (default `200`, `0` = unlimited) caps how many emails an RSS
 feed serves: the newest ones, in their existing order. The cap only truncates
 what `/rss/:id` returns — nothing is deleted or reordered. `itemCount` and
-`archiveUrl` still cover every retained email, and retention
+`archiveUrl` still cover every retained email (the archive is served
+`FEED_ARCHIVE_PAGE_SIZE` per page), and retention
 (`EMAIL_RETENTION_DAYS`) remains the only mechanism that removes emails.
 
 ## Identity, overrides and private URLs

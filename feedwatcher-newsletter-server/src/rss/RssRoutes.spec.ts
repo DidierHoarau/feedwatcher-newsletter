@@ -9,6 +9,7 @@ import {
   EmailItemsBatchSave,
 } from "../emails/EmailsData";
 import { EmailItem } from "../emails/EmailFetcher";
+import { RssFeedDocumentCacheStats } from "../emails/RssFeedDocumentCache";
 import {
   FeedIdentityEnsureTokens,
   FeedIdentityGetFeedUrlId,
@@ -334,6 +335,135 @@ describe("feed archive", () => {
     expect(archive.body).toContain(
       "3 retained email(s). The RSS feed serves the newest 1.",
     );
+  });
+});
+
+describe("feed conditional requests", () => {
+  it("serves 200 then 304 from the cached document, and rebuilds after an append", async () => {
+    const url = "/rss/thedaily";
+    const first = await fastify.inject({ method: "GET", url });
+    expect(first.statusCode).toBe(200);
+    expect(first.headers.etag).toMatch(/^".+"$/);
+    expect(first.headers["last-modified"]).toBeTruthy();
+    expect(first.headers["cache-control"]).toBe("private, no-cache");
+    expect(first.body).toContain("Daily issue");
+    expect(RssFeedDocumentCacheStats().entries).toBe(1);
+
+    const notModified = await fastify.inject({
+      method: "GET",
+      url,
+      headers: { "if-none-match": first.headers.etag as string },
+    });
+    expect(notModified.statusCode).toBe(304);
+    expect(notModified.body).toBe("");
+    expect(notModified.headers.etag).toBe(first.headers.etag);
+    // The conditional hit reuses the cached entry instead of rebuilding.
+    expect(RssFeedDocumentCacheStats().entries).toBe(1);
+
+    EmailItemsBatchSave([
+      makeItem({
+        id: "99999999-9999-4999-8999-999999999999",
+        messageId: "<daily-feed-new@example.com>",
+        subject: "Fresh feed issue",
+        body: "<p>Fresh feed body</p>",
+        dateReceived: new Date().toISOString(),
+        dateCreated: new Date().toISOString(),
+      }),
+    ]);
+
+    const changed = await fastify.inject({
+      method: "GET",
+      url,
+      headers: { "if-none-match": first.headers.etag as string },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.headers.etag).not.toBe(first.headers.etag);
+    expect(changed.body).toContain("Fresh feed issue");
+  });
+});
+
+describe("archive pagination", () => {
+  function seedFive(): void {
+    EmailItemsBatchSave([
+      makeItem({
+        id: "22222222-2222-4222-8222-222222222222",
+        messageId: "<page-2@example.com>",
+        subject: "Page item 2",
+        dateReceived: "2026-10-16T08:00:00.000Z",
+        dateCreated: "2026-10-16T08:00:00.000Z",
+      }),
+      makeItem({
+        id: "33333333-3333-4333-8333-333333333333",
+        messageId: "<page-3@example.com>",
+        subject: "Page item 3",
+        dateReceived: "2026-10-17T08:00:00.000Z",
+        dateCreated: "2026-10-17T08:00:00.000Z",
+      }),
+      makeItem({
+        id: "44444444-4444-4444-8444-444444444444",
+        messageId: "<page-4@example.com>",
+        subject: "Page item 4",
+        dateReceived: "2026-10-18T08:00:00.000Z",
+        dateCreated: "2026-10-18T08:00:00.000Z",
+      }),
+      makeItem({
+        id: "55555555-5555-4555-8555-555555555555",
+        messageId: "<page-5@example.com>",
+        subject: "Page item 5",
+        dateReceived: "2026-10-19T08:00:00.000Z",
+        dateCreated: "2026-10-19T08:00:00.000Z",
+      }),
+    ]);
+  }
+
+  it("serves one bounded page at a time with newer/older links", async () => {
+    seedFive();
+    config.FEED_ARCHIVE_PAGE_SIZE = 2;
+    const url = "/rss/thedaily/archive";
+
+    const page1 = await fastify.inject({ method: "GET", url });
+    expect(page1.statusCode).toBe(200);
+    expect(page1.body).toContain("Page item 5");
+    expect(page1.body).toContain("Page item 4");
+    expect(page1.body).not.toContain("Page item 3");
+    expect(page1.body).not.toContain(">Daily issue<");
+    expect(page1.body).toContain("5 retained email(s)");
+    expect(page1.body).toContain("Page 1 of 3");
+    expect(page1.body).not.toContain("&larr; Newer</a>");
+    expect(page1.body).toContain("?page=2");
+
+    const page2 = await fastify.inject({
+      method: "GET",
+      url: `${url}?page=2`,
+    });
+    expect(page2.body).toContain("Page item 3");
+    expect(page2.body).toContain("Page item 2");
+    expect(page2.body).not.toContain("Page item 5");
+    expect(page2.body).toContain("Page 2 of 3");
+    expect(page2.body).toContain("?page=1");
+    expect(page2.body).toContain("?page=3");
+
+    const page3 = await fastify.inject({
+      method: "GET",
+      url: `${url}?page=3`,
+    });
+    expect(page3.body).toContain("Page 3 of 3");
+    expect(page3.body).toContain(">Daily issue<");
+    expect(page3.body).not.toContain("Older &rarr;</a>");
+  });
+
+  it("clamps an out-of-range page and defaults an invalid one", async () => {
+    seedFive();
+    config.FEED_ARCHIVE_PAGE_SIZE = 2;
+    const url = "/rss/thedaily/archive";
+
+    const last = await fastify.inject({ method: "GET", url: `${url}?page=999` });
+    expect(last.body).toContain("Page 3 of 3");
+    expect(last.body).toContain(">Daily issue<");
+
+    const first = await fastify.inject({ method: "GET", url: `${url}?page=abc` });
+    expect(first.body).toContain("Page 1 of 3");
+    expect(first.body).toContain("Page item 5");
   });
 });
 

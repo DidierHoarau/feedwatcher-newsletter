@@ -202,6 +202,77 @@ describe("renderFeedArchivePage", () => {
     expect(html).toContain("A &amp; B &quot;C&quot;");
     expect(html).not.toContain("<script");
   });
+
+  const archiveFeed = {
+    title: "The Daily",
+    feedUrl: "https://svc.example.com/rss/thedaily.abc123",
+    archiveUrl: "https://svc.example.com/rss/thedaily.abc123/archive",
+  };
+
+  it("renders newer/older links and the page indicator", () => {
+    const html = renderFeedArchivePage(archiveFeed, items, 2, {
+      page: 2,
+      pageCount: 3,
+      totalCount: 6,
+      newerUrl: "/rss/thedaily.abc123/archive?page=1",
+      olderUrl: "/rss/thedaily.abc123/archive?page=3",
+    });
+    expect(html).toContain(
+      '<nav class="archive-nav" aria-label="Archive pagination">',
+    );
+    expect(html).toContain(
+      'href="/rss/thedaily.abc123/archive?page=1">&larr; Newer</a>',
+    );
+    expect(html).toContain("Page 2 of 3");
+    expect(html).toContain(
+      'href="/rss/thedaily.abc123/archive?page=3">Older &rarr;</a>',
+    );
+    // The subtitle reports the total, not the current page size.
+    expect(html).toContain("6 retained email(s)");
+  });
+
+  it("omits the newer link on the first page and the older link on the last", () => {
+    const first = renderFeedArchivePage(archiveFeed, items, 2, {
+      page: 1,
+      pageCount: 3,
+      totalCount: 6,
+      olderUrl: "/rss/thedaily.abc123/archive?page=2",
+    });
+    expect(first).toContain("Page 1 of 3");
+    expect(first).not.toContain("&larr; Newer</a>");
+    expect(first).toContain("Older &rarr;</a>");
+
+    const last = renderFeedArchivePage(archiveFeed, items, 2, {
+      page: 3,
+      pageCount: 3,
+      totalCount: 6,
+      newerUrl: "/rss/thedaily.abc123/archive?page=2",
+    });
+    expect(last).toContain("Page 3 of 3");
+    expect(last).toContain("&larr; Newer</a>");
+    expect(last).not.toContain("Older &rarr;</a>");
+  });
+
+  it("omits the navigation when there is a single page", () => {
+    const html = renderFeedArchivePage(archiveFeed, items, 2, {
+      page: 1,
+      pageCount: 1,
+      totalCount: 2,
+    });
+    expect(html).not.toContain('aria-label="Archive pagination"');
+  });
+
+  it("escapes pagination URLs", () => {
+    const html = renderFeedArchivePage(archiveFeed, items, 2, {
+      page: 1,
+      pageCount: 2,
+      totalCount: 4,
+      olderUrl: '/rss/x/archive?page=2&a="b"',
+    });
+    expect(html).toContain(
+      'href="/rss/x/archive?page=2&amp;a=&quot;b&quot;"',
+    );
+  });
 });
 
 describe("renderViewPage", () => {

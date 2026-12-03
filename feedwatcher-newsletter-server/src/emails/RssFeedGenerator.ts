@@ -3,7 +3,7 @@ import { Span } from "@opentelemetry/api";
 import { OTelTracer } from "../OTelContext";
 import { FeedIdentityGetFeedUrlId, FeedIdentityGetTitle } from "../feeds/FeedIdentity";
 import { FeedSettingsGetForFeed } from "../feeds/FeedSettings";
-import { EmailItemsListById, EmailsDataGetFeedLastModified, EmailItemGetEffectiveDateReceived } from "./EmailsData";
+import { EmailItemsListByIdWindow, EmailsDataGetFeedLastModified, EmailItemGetEffectiveDateReceived } from "./EmailsData";
 import { SanitizedBodyCacheGet } from "./SanitizedBodyCache";
 
 const FEED_TTL_MINUTES = 60;
@@ -15,10 +15,13 @@ export function RssFeedGeneratorBuildFeedById(
   stripTrackingPixels = true,
   blockRemoteImages = false,
   maxItems = 0,
+  lastModifiedMs?: number,
 ): string | undefined {
   const span = OTelTracer().startSpan("RssFeedGeneratorBuildFeedById", context);
   try {
-    const emails = EmailItemsListById(id);
+    // Bounded accessor: only the newest `maxItems` items (all when 0) are
+    // copied/serialized, so the build cost tracks the served window.
+    const emails = EmailItemsListByIdWindow(id, maxItems);
     // An unknown (or ignored) feed has no emails: do not advertise it or create
     // a token for it.
     if (emails.length === 0) {
@@ -45,10 +48,9 @@ export function RssFeedGeneratorBuildFeedById(
       },
     });
 
-    // Items are already newest-first: truncating the head never reorders or
-    // duplicates them. The archive and retention remain the complete record.
-    const servedEmails = maxItems > 0 ? emails.slice(0, maxItems) : emails;
-    for (const email of servedEmails) {
+    // Items are already newest-first, so the bounded window is exactly the
+    // served head. The archive and retention remain the complete record.
+    for (const email of emails) {
       const sanitizedBody = SanitizedBodyCacheGet(
         email,
         stripTrackingPixels,
@@ -78,8 +80,10 @@ export function RssFeedGeneratorBuildFeedById(
     // change the document (and its ETag) on every request. Use the feed's
     // content/mutation timestamp so unchanged data yields an identical document.
     const xml = feed.xml({ indent: true });
+    // When the caller already resolved the validators (cache path), reuse that
+    // timestamp so the document matches its cache key.
     const lastBuildDate = new Date(
-      EmailsDataGetFeedLastModified(id),
+      lastModifiedMs ?? EmailsDataGetFeedLastModified(id),
     ).toUTCString();
     return xml.replace(
       /<lastBuildDate>[^<]*<\/lastBuildDate>/,

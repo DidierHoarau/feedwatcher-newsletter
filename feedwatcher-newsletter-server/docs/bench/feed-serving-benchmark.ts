@@ -152,6 +152,7 @@ interface Stats {
   mean: number;
   max: number;
   status: number;
+  bytes: number;
 }
 
 async function measure(
@@ -161,7 +162,11 @@ async function measure(
   warmup: number,
   peak: { rss: number; heapUsed: number },
 ): Promise<Stats> {
-  const run = async (): Promise<{ ms: number; status: number }> => {
+  const run = async (): Promise<{
+    ms: number;
+    status: number;
+    bytes: number;
+  }> => {
     const start = performance.now();
     const response = await app.inject({
       method: "GET",
@@ -172,17 +177,23 @@ async function measure(
     const usage = process.memoryUsage();
     peak.rss = Math.max(peak.rss, usage.rss);
     peak.heapUsed = Math.max(peak.heapUsed, usage.heapUsed);
-    return { ms, status: response.statusCode };
+    return {
+      ms,
+      status: response.statusCode,
+      bytes: response.body.length,
+    };
   };
 
   const cold = await run();
   for (let i = 0; i < warmup; i++) await run();
   const durations: number[] = [];
   let status = cold.status;
+  let bytes = cold.bytes;
   for (let i = 0; i < iterations; i++) {
     const result = await run();
     durations.push(result.ms);
     status = result.status;
+    bytes = result.bytes;
   }
   const sorted = [...durations].sort((a, b) => a - b);
   const mean = durations.reduce((sum, value) => sum + value, 0) / durations.length;
@@ -193,17 +204,18 @@ async function measure(
     mean: round(mean),
     max: round(sorted[sorted.length - 1]),
     status,
+    bytes,
   };
 }
 
 function formatTable(results: { name: string; stats: Stats }[]): string {
   const lines = [
-    "| Endpoint | Status | Cold (ms) | p50 (ms) | p95 (ms) | Mean (ms) | Max (ms) |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| Endpoint | Status | Cold (ms) | p50 (ms) | p95 (ms) | Mean (ms) | Max (ms) | Bytes |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const { name, stats } of results) {
     lines.push(
-      `| ${name} | ${stats.status} | ${stats.cold} | ${stats.p50} | ${stats.p95} | ${stats.mean} | ${stats.max} |`,
+      `| ${name} | ${stats.status} | ${stats.cold} | ${stats.p50} | ${stats.p95} | ${stats.mean} | ${stats.max} | ${stats.bytes} |`,
     );
   }
   return lines.join("\n");
@@ -259,6 +271,14 @@ async function main(): Promise<void> {
       },
       { name: "GET /rss/opml", url: "/rss/opml" },
       { name: `GET /rss/${largestFeedId}`, url: feedUrl },
+      {
+        name: `GET /rss/${largestFeedId}/archive`,
+        url: `${feedUrl}/archive`,
+      },
+      {
+        name: `GET /rss/${largestFeedId}/archive?page=2`,
+        url: `${feedUrl}/archive?page=2`,
+      },
       { name: `GET /view/<item>`, url: `/view/${itemId}` },
       {
         name: `GET /rss/${largestFeedId} (If-None-Match)`,

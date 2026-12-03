@@ -11,7 +11,10 @@ import { SanitizedBodyCacheGet } from "../emails/SanitizedBodyCache";
 import { FeedIdentityInit } from "../feeds/FeedIdentity";
 import { FeedSettingsSave } from "../feeds/FeedSettings";
 import {
+  FEED_ARCHIVE_PAGE_SIZE_DEFAULT,
+  FEED_ARCHIVE_PAGE_SIZE_MAX,
   FEED_INDEX_PREVIEW_ITEMS,
+  FeedListingArchivePage,
   FeedListingFilter,
   FeedListingGetPreview,
   FeedListingNormalizeQuery,
@@ -161,6 +164,65 @@ describe("FeedListingSortByRecent", () => {
     const sorted = FeedListingSortByRecent(input);
     expect(sorted.map((feed) => feed.feedId)).toEqual(["valid", "invalid"]);
     expect(input.map((feed) => feed.feedId)).toEqual(["invalid", "valid"]);
+  });
+});
+
+describe("FeedListingArchivePage", () => {
+  it("computes offset/limit/pageCount for each page", () => {
+    expect(FeedListingArchivePage(undefined, 50, 120)).toEqual({
+      page: 1,
+      pageSize: 50,
+      pageCount: 3,
+      totalCount: 120,
+      offset: 0,
+      limit: 50,
+    });
+    expect(FeedListingArchivePage("2", 50, 120)).toMatchObject({
+      page: 2,
+      offset: 50,
+      limit: 50,
+    });
+    expect(FeedListingArchivePage("3", 50, 120)).toMatchObject({
+      page: 3,
+      offset: 100,
+      limit: 20,
+    });
+  });
+
+  it("clamps an out-of-range page and defaults an invalid one", () => {
+    expect(FeedListingArchivePage("999", 50, 120).page).toBe(3);
+    expect(FeedListingArchivePage("abc", 50, 120).page).toBe(1);
+    expect(FeedListingArchivePage("0", 50, 120).page).toBe(1);
+    expect(FeedListingArchivePage("-1", 50, 120).page).toBe(1);
+    expect(FeedListingArchivePage(2.9, 50, 120).page).toBe(2);
+    expect(FeedListingArchivePage(["2"], 50, 120).page).toBe(1);
+  });
+
+  it("normalizes an invalid or oversized page size", () => {
+    expect(FeedListingArchivePage(1, 0, 10).pageSize).toBe(
+      FEED_ARCHIVE_PAGE_SIZE_DEFAULT,
+    );
+    expect(FeedListingArchivePage(1, -5, 10).pageSize).toBe(
+      FEED_ARCHIVE_PAGE_SIZE_DEFAULT,
+    );
+    expect(FeedListingArchivePage(1, 2.5, 10).pageSize).toBe(
+      FEED_ARCHIVE_PAGE_SIZE_DEFAULT,
+    );
+    expect(FeedListingArchivePage(1, 10_000, 10).pageSize).toBe(
+      FEED_ARCHIVE_PAGE_SIZE_MAX,
+    );
+  });
+
+  it("handles an empty feed", () => {
+    expect(FeedListingArchivePage(undefined, 50, 0)).toEqual({
+      page: 1,
+      pageSize: 50,
+      pageCount: 1,
+      totalCount: 0,
+      offset: 0,
+      limit: 0,
+    });
+    expect(FeedListingArchivePage(3, 50, 0).page).toBe(1);
   });
 });
 

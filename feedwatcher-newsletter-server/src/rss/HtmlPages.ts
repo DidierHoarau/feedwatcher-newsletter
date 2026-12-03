@@ -143,6 +143,15 @@ const SHARED_CSS = `
   .archive-item h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
   .archive-item .meta { color: var(--text-muted); font-size: 0.85rem; margin: 0; }
   .archive-item .summary { margin: 0.5rem 0 0; }
+  .archive-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    align-items: center;
+    font-size: 0.9rem;
+    margin: 0 0 0.75rem;
+  }
+  .archive-nav .page-indicator { color: var(--text-muted); }
   .manage-links { margin: -1rem 0 1.5rem; font-size: 0.9rem; }
   .manage-form fieldset {
     background: var(--surface);
@@ -496,14 +505,57 @@ export interface FeedArchiveItem {
   summary: string;
 }
 
-// Per-feed archive: every retained email, newest first. The RSS feed is the
-// capped recent window; this page is the complete browsable record. No script,
-// so the page reuses the same hash-based CSP as the index and the view.
+export interface FeedArchivePagination {
+  page: number;
+  pageCount: number;
+  totalCount: number;
+  newerUrl?: string;
+  olderUrl?: string;
+}
+
+// Pagination is shown only when there is more than one page; every value is
+// escaped because URLs derive from the request host.
+function renderArchivePagination(
+  pagination?: FeedArchivePagination,
+): string {
+  if (!pagination || pagination.pageCount <= 1) {
+    return "";
+  }
+  const parts: string[] = [];
+  if (pagination.newerUrl) {
+    parts.push(
+      `<a class="nav-newer" href="${escapeHtml(
+        pagination.newerUrl,
+      )}">&larr; Newer</a>`,
+    );
+  }
+  parts.push(
+    `<span class="page-indicator">Page ${pagination.page} of ${pagination.pageCount}</span>`,
+  );
+  if (pagination.olderUrl) {
+    parts.push(
+      `<a class="nav-older" href="${escapeHtml(
+        pagination.olderUrl,
+      )}">Older &rarr;</a>`,
+    );
+  }
+  return `  <nav class="archive-nav" aria-label="Archive pagination">
+    ${parts.join("\n    ")}
+  </nav>
+`;
+}
+
+// Per-feed archive page: one page of the newest-first emails. The RSS feed is
+// the capped recent window; the archive is the complete browsable record,
+// served a bounded page at a time. No script, so the page reuses the same
+// hash-based CSP as the index and the view.
 export function renderFeedArchivePage(
   feed: FeedArchiveFeed,
   items: FeedArchiveItem[],
   servedItemCount: number,
+  pagination?: FeedArchivePagination,
 ): string {
+  const totalCount = pagination?.totalCount ?? items.length;
   const listItems = items
     .map(
       (item) => `
@@ -530,10 +582,10 @@ export function renderFeedArchivePage(
 <main>
   <a class="back" href="/rss/">&larr; All feeds</a>
   <h1>${escapeHtml(feed.title)}</h1>
-  <p class="subtitle">${items.length} retained email(s). The RSS feed serves the newest ${servedItemCount}. <a class="rss-feed" href="${escapeHtml(
+  <p class="subtitle">${totalCount} retained email(s). The RSS feed serves the newest ${servedItemCount}. <a class="rss-feed" href="${escapeHtml(
     feed.feedUrl,
   )}">RSS feed</a></p>
-  <ul class="archive-list">${listItems}
+${renderArchivePagination(pagination)}  <ul class="archive-list">${listItems}
   </ul>
 </main>
 </body>
