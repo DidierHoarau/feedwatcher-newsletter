@@ -61,9 +61,11 @@ export function HealthGet(
   } else if (age !== null && age > staleAfterSeconds) {
     status = "stale";
   } else if (
-    fetchState.lastError &&
-    idle.enabled &&
-    !idle.connected
+    // Degraded means a failed fetch (every success clears lastError, so a
+    // non-null error is the most recent attempt) or a dropped IDLE connection,
+    // regardless of the other condition. This matches the documented contract.
+    fetchState.lastError !== null ||
+    (idle.enabled && !idle.connected)
   ) {
     status = "degraded";
   } else {

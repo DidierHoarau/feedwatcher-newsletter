@@ -81,7 +81,7 @@ OPML.
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `status` | string | `starting` (no fetch completed and no error yet), `ok`, `degraded` (fetch error, or IMAP IDLE enabled but disconnected) or `stale` (last successful fetch older than `staleAfterSeconds`). |
+| `status` | string | `starting` (no fetch completed and no error yet), `ok`, `degraded` (the most recent fetch failed, whether or not IMAP IDLE is connected, or IMAP IDLE is enabled but disconnected) or `stale` (last successful fetch older than `staleAfterSeconds`). |
 | `staleAfterSeconds` | number | Staleness threshold: twice the cron interval estimated from `EMAIL_FETCH_CRON`, with a 2-hour fallback for expressions that cannot be estimated. |
 | `quietAfterDays` | number | Quiet threshold in days (`7`), the value used for each feed's `quiet`. |
 | `lastSuccessfulFetchAt` | string \| null | ISO-8601 timestamp of the last successful fetch, or `null` before the first one (in-memory, reset on restart). |

@@ -614,10 +614,17 @@ describe("UID state", () => {
   it("round-trips the UID and its UIDVALIDITY", () => {
     EmailDataSetUidState(42, 7);
     expect(EmailDataGetUidState()).toEqual({ uid: 42, uidvalidity: 7 });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(dataDir, "last-uid.json"), "utf8")),
+    ).toEqual({
+      uid: 42,
+      uidvalidity: 7,
+    });
   });
 
   it("imports a legacy last-uid.txt marker with an unknown UIDVALIDITY", () => {
     fs.writeFileSync(path.join(dataDir, "last-uid.txt"), "42");
+    EmailsDataInit(7, dataDir);
     expect(EmailDataGetUidState()).toEqual({ uid: 42, uidvalidity: 0 });
     // The legacy file is kept so a rollback still resumes correctly.
     expect(fs.existsSync(path.join(dataDir, "last-uid.txt"))).toBe(true);
@@ -631,7 +638,32 @@ describe("UID state", () => {
 
   it("falls back to a full re-scan when the marker is corrupt", () => {
     fs.writeFileSync(path.join(dataDir, "last-uid.json"), "{not json");
+    EmailsDataInit(7, dataDir);
     expect(EmailDataGetUidState()).toEqual({ uid: 0, uidvalidity: 0 });
+  });
+
+  it("loads the marker once at init and serves the cached copy afterwards", () => {
+    fs.writeFileSync(
+      path.join(dataDir, "last-uid.json"),
+      JSON.stringify({ uid: 5, uidvalidity: 2 }),
+    );
+    EmailsDataInit(7, dataDir);
+    // Overwrite the file on disk without re-initialising: a per-read I/O
+    // implementation would observe the new value, the cache must not.
+    fs.writeFileSync(
+      path.join(dataDir, "last-uid.json"),
+      JSON.stringify({ uid: 9, uidvalidity: 4 }),
+    );
+    expect(EmailDataGetUidState()).toEqual({ uid: 5, uidvalidity: 2 });
+  });
+
+  it("does not update the cache when the durable write fails", () => {
+    EmailDataSetUidState(3, 1);
+    // A directory at the marker path makes the tmp->rename step fail.
+    fs.rmSync(path.join(dataDir, "last-uid.json"));
+    fs.mkdirSync(path.join(dataDir, "last-uid.json"));
+    expect(() => EmailDataSetUidState(8, 2)).toThrow();
+    expect(EmailDataGetUidState()).toEqual({ uid: 3, uidvalidity: 1 });
   });
 });
 

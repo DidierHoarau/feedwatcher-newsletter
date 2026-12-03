@@ -8,9 +8,9 @@ describe("Config", () => {
     expect(new Config().EMAIL_RETENTION_DAYS).toBe(3);
   });
 
-  it("ships a config.json with the same retention default", () => {
+  it("ships a config.example.json with the same retention default", () => {
     const config = JSON.parse(
-      fs.readFileSync(path.resolve(__dirname, "../config.json"), "utf8"),
+      fs.readFileSync(path.resolve(__dirname, "../config.example.json"), "utf8"),
     );
     expect(config.EMAIL_RETENTION_DAYS).toBe(3);
   });
