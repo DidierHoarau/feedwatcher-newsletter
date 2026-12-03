@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { ImapFlow, MailboxLockObject } from "imapflow";
 import { simpleParser } from "mailparser";
 import { Span } from "@opentelemetry/api";
@@ -142,7 +143,7 @@ export async function EmailFetcherFetchEmails(
         ImapLogConnectionEstablished(config, span);
 
         lock = await client.getMailboxLock(config.IMAP_MAILBOX, {
-          readOnly: false,
+          readOnly: true,
         });
         if (settled) return;
 
@@ -203,7 +204,7 @@ export async function EmailFetcherFetchEmails(
           while (offset < newUids.length && processed < runBudget && !settled) {
             const take = Math.min(batchSize, runBudget - processed);
             const batchUids = newUids.slice(offset, offset + take);
-            const saved = await processBatch(
+            const result = await processBatch(
               client,
               batchUids,
               existingIds,
@@ -213,11 +214,17 @@ export async function EmailFetcherFetchEmails(
             );
             processed += batchUids.length;
             offset += take;
-            if (saved > 0) {
-              logger.info(
-                `Saved ${saved} new email(s) (${processed}/${newUids.length} processed this run)`,
+            if (result.saved > 0) {
+              logger.info(`Saved ${result.saved} new email(s)`, span);
+            }
+            // A failed parse holds the marker below the failing UID: stop the
+            // run so no later batch advances past it, and retry next cycle.
+            if (result.halted) {
+              logger.warn(
+                `Fetch halted after ${processed}/${newUids.length} email(s) to retry a failed parse on the next run`,
                 span,
               );
+              break;
             }
             if (offset < newUids.length && processed < runBudget && !settled) {
               await TimeoutWait(BATCH_PAUSE_MS);
@@ -303,7 +310,8 @@ async function searchNewUids(
 // proportional to a slice (50 emails), never to the whole batch or backlog.
 // The last-uid marker advances after each slice only once its items are
 // durably saved, so an interrupted run resumes where it stopped without ever
-// skipping emails whose write failed.
+// skipping emails whose write failed. A parse failure holds the marker below
+// the failing UID and halts the batch so that message is retried next run.
 async function processBatch(
   client: ImapFlow,
   batchUids: number[],
@@ -311,24 +319,37 @@ async function processBatch(
   span: Span,
   uidvalidity: number,
   isSettled: () => boolean,
-): Promise<number> {
+): Promise<{ saved: number; halted: boolean }> {
   let savedTotal = 0;
   for (let offset = 0; offset < batchUids.length; offset += FETCH_SLICE_SIZE) {
     if (isSettled()) break;
     const sliceUids = batchUids.slice(offset, offset + FETCH_SLICE_SIZE);
     const rawEmails = await fetchSlice(client, sliceUids);
     if (isSettled()) break;
-    const saved = await parseAndSaveSlice(rawEmails, existingIds, span);
+    const { saved, firstFailedUid } = await parseAndSaveSlice(
+      rawEmails,
+      existingIds,
+      span,
+    );
     savedTotal += saved;
 
-    // Persist the highest UID of this slice so the next fetch (or the next
-    // run) only retrieves messages beyond this point. EmailItemsBatchSave
-    // throws when the append is not durable, which aborts the run and leaves
-    // the marker untouched.
-    const maxUid = Math.max(...sliceUids);
-    EmailDataSetUidState(maxUid, uidvalidity);
+    // Persist the highest UID this slice can safely skip: everything below a
+    // failed parse is skipped, the failed UID and later ones are re-fetched.
+    // Slice UIDs are all > the previous marker, so the marker never regresses.
+    const marker =
+      firstFailedUid !== undefined
+        ? firstFailedUid - 1
+        : Math.max(...sliceUids);
+    EmailDataSetUidState(marker, uidvalidity);
+    if (firstFailedUid !== undefined) {
+      logger.warn(
+        `Email at UID ${firstFailedUid} failed to parse: resume marker held at UID ${marker}, will retry on the next run`,
+        span,
+      );
+      return { saved: savedTotal, halted: true };
+    }
     logger.info(
-      `Slice of ${sliceUids.length} email(s) processed, next fetch will skip UIDs <= ${maxUid}`,
+      `Slice of ${sliceUids.length} email(s) processed, next fetch will skip UIDs <= ${marker}`,
       span,
     );
 
@@ -336,24 +357,34 @@ async function processBatch(
       await TimeoutWait(SLICE_PAUSE_MS);
     }
   }
-  return savedTotal;
+  return { saved: savedTotal, halted: false };
 }
 
-// Fetch the raw sources of one slice of UIDs. A broken connection makes the
-// imapflow async generator throw, which settles the run: a truncated
-// connection cannot leave the fetch loop waiting forever.
+interface FetchedEmail {
+  uid: number;
+  source: string;
+}
+
+// Fetch the raw sources of one slice of UIDs, tagged with their UID. A broken
+// connection makes the imapflow async generator throw, which settles the run:
+// a truncated connection cannot leave the fetch loop waiting forever. Servers
+// that omit `uid` from the response fall back to the requested position.
 async function fetchSlice(
   client: ImapFlow,
   sliceUids: number[],
-): Promise<string[]> {
-  const rawEmails: string[] = [];
+): Promise<FetchedEmail[]> {
+  const rawEmails: FetchedEmail[] = [];
+  let position = 0;
   for await (const message of client.fetch(
     sliceUids.join(","),
     { uid: true, source: true },
     { uid: true },
   )) {
+    const uid =
+      typeof message.uid === "number" ? message.uid : sliceUids[position];
+    position++;
     if (message.source) {
-      rawEmails.push(message.source.toString("utf8"));
+      rawEmails.push({ uid, source: message.source.toString("utf8") });
     }
   }
   return rawEmails;
@@ -361,82 +392,91 @@ async function fetchSlice(
 
 // Parse the raw emails of one slice and persist the new ones in a single
 // write. Workers share an index so they compete for the next raw email — up
-// to PARSE_CONCURRENCY run in parallel.
+// to PARSE_CONCURRENCY run in parallel. Only a parse failure is isolated: it
+// is reported so the caller holds the resume marker below that UID, while an
+// unexpected error aborts the run with the marker untouched.
 async function parseAndSaveSlice(
-  rawEmails: string[],
+  rawEmails: FetchedEmail[],
   existingIds: Set<string>,
   span: Span,
-): Promise<number> {
+): Promise<{ saved: number; firstFailedUid?: number }> {
   const newItems: EmailItem[] = [];
   const newSenderIds = new Set<string>();
+  let firstFailedUid: number | undefined;
   let emailIndex = 0;
 
   const processNextEmail = async (): Promise<void> => {
     while (emailIndex < rawEmails.length) {
-      const rawEmail = rawEmails[emailIndex++];
-      if (!rawEmail) continue;
+      const entry = rawEmails[emailIndex++];
+      if (!entry || !entry.source) continue;
+      const rawEmail = entry.source;
 
+      let parsed: Awaited<ReturnType<typeof simpleParser>>;
       try {
-        const parsed = await simpleParser(rawEmail);
-        // A UUID cannot collide between distinct messages, unlike a
-        // millisecond timestamp.
-        const messageId = parsed.messageId || `no-id-${uuidv4()}`;
-
-        if (existingIds.has(messageId)) continue;
-
-        // Emails without a From header never become feeds (no
-        // "Unknown" pseudo-feed).
-        if (!parsed.from || parsed.from.value.length === 0) continue;
-        const from = parsed.from.value[0];
-        const senderEmail = from.address || "";
-        if (!senderEmail) continue;
-        const senderName = from.name || senderEmail;
-
-        // Ignored senders (non-newsletter inbox traffic) are skipped.
-        if (FeedIdentityIsSenderIgnored(senderName, senderEmail)) continue;
-
-        // Bodies are normalized to HTML: sanitize-html handles the HTML
-        // bodies, plain-text bodies are escaped into paragraphs.
-        const body =
-          parsed.html || HtmlSanitizerTextToHtml(parsed.text || "");
-
-        // One timestamp for the whole record, so dateReceived can never be
-        // later than the ingestion time. The Date header is sender-controlled:
-        // a future date is clamped to now, and an absent/invalid date falls
-        // back to now.
-        const now = new Date();
-        const headerDate = parsed.date ? parsed.date.getTime() : NaN;
-        const dateReceived = Number.isFinite(headerDate)
-          ? new Date(Math.min(headerDate, now.getTime()))
-          : now;
-
-        const emailItem: EmailItem = {
-          id: uuidv4(),
-          messageId,
-          senderName,
-          senderEmail,
-          subject: parsed.subject || "(no subject)",
-          body,
-          dateReceived: dateReceived.toISOString(),
-          dateCreated: now.toISOString(),
-        };
-
-        const senderId = FeedIdentityGetFeedId(senderName, senderEmail);
-        const isNewSender = !newSenderIds.has(senderId);
-        newSenderIds.add(senderId);
-        newItems.push(emailItem);
-        existingIds.add(messageId);
-
-        if (isNewSender) {
-          logger.info(
-            `New email from ${senderName} <${senderEmail}> [id: ${senderId}]: ${emailItem.subject}`,
-            span,
-          );
-        }
+        parsed = await simpleParser(rawEmail);
       } catch (parseError) {
-        logger.error(
-          `Error parsing email`,
-          parseError as Error,
+        logger.error(`Error parsing email`, parseError as Error, span);
+        if (firstFailedUid === undefined || entry.uid < firstFailedUid) {
+          firstFailedUid = entry.uid;
+        }
+        continue;
+      }
+
+      // A UUID cannot collide between distinct messages, unlike a millisecond
+      // timestamp. Without a Message-ID, fall back to a content hash so a
+      // re-scan of the same message (UIDVALIDITY reset, legacy migration)
+      // yields the same id and dedup suppresses the duplicate.
+      const messageId =
+        parsed.messageId ||
+        `no-id-${createHash("sha256").update(rawEmail).digest("hex")}`;
+
+      if (existingIds.has(messageId)) continue;
+
+      // Emails without a From header never become feeds (no "Unknown"
+      // pseudo-feed).
+      if (!parsed.from || parsed.from.value.length === 0) continue;
+      const from = parsed.from.value[0];
+      const senderEmail = from.address || "";
+      if (!senderEmail) continue;
+      const senderName = from.name || senderEmail;
+
+      // Ignored senders (non-newsletter inbox traffic) are skipped.
+      if (FeedIdentityIsSenderIgnored(senderName, senderEmail)) continue;
+
+      // Bodies are normalized to HTML: sanitize-html handles the HTML bodies,
+      // plain-text bodies are escaped into paragraphs.
+      const body = parsed.html || HtmlSanitizerTextToHtml(parsed.text || "");
+
+      // One timestamp for the whole record, so dateReceived can never be
+      // later than the ingestion time. The Date header is sender-controlled:
+      // a future date is clamped to now, and an absent/invalid date falls
+      // back to now.
+      const now = new Date();
+      const headerDate = parsed.date ? parsed.date.getTime() : NaN;
+      const dateReceived = Number.isFinite(headerDate)
+        ? new Date(Math.min(headerDate, now.getTime()))
+        : now;
+
+      const emailItem: EmailItem = {
+        id: uuidv4(),
+        messageId,
+        senderName,
+        senderEmail,
+        subject: parsed.subject || "(no subject)",
+        body,
+        dateReceived: dateReceived.toISOString(),
+        dateCreated: now.toISOString(),
+      };
+
+      const senderId = FeedIdentityGetFeedId(senderName, senderEmail);
+      const isNewSender = !newSenderIds.has(senderId);
+      newSenderIds.add(senderId);
+      newItems.push(emailItem);
+      existingIds.add(messageId);
+
+      if (isNewSender) {
+        logger.info(
+          `New email from ${senderName} <${senderEmail}> [id: ${senderId}]: ${emailItem.subject}`,
           span,
         );
       }
@@ -450,5 +490,5 @@ async function parseAndSaveSlice(
   await Promise.all(workers);
 
   EmailItemsBatchSave(newItems);
-  return newItems.length;
+  return { saved: newItems.length, firstFailedUid };
 }

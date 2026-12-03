@@ -8,6 +8,7 @@ import {
   EmailsDataInit,
   EmailDataGetUidState,
   EmailDataSetUidState,
+  EmailsDataGetRecordCount,
   EmailItemsBatchSave,
 } from "./EmailsData";
 
@@ -108,6 +109,14 @@ jest.mock("imapflow", () => {
   return { __esModule: true, ImapFlow: FakeImapFlow };
 });
 
+jest.mock("mailparser", () => {
+  const actual = jest.requireActual("mailparser");
+  return {
+    ...actual,
+    simpleParser: jest.fn(actual.simpleParser),
+  };
+});
+
 jest.mock("../OTelContext", () => {
   const mockSpan = { end: jest.fn() };
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -137,6 +146,10 @@ const mockSpan = jest.requireMock("../OTelContext").__mockSpan;
 const mockLogger = jest.requireMock("../OTelContext").__mockLogger;
 const batchSaveMock = EmailItemsBatchSave as unknown as jest.Mock;
 const setUidStateMock = EmailDataSetUidState as unknown as jest.Mock;
+const simpleParserMock = jest.requireMock("mailparser").simpleParser as jest.Mock;
+const actualSimpleParser = (
+  jest.requireActual("mailparser") as { simpleParser: typeof import("mailparser").simpleParser }
+).simpleParser;
 
 let dataDir: string;
 
@@ -190,6 +203,9 @@ const contextSpan = {} as Span;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks keeps implementations: restore the real parser so a test
+  // that replaced it cannot leak into the next one.
+  simpleParserMock.mockImplementation(actualSimpleParser);
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "emailfetcher-"));
   EmailsDataInit(7, dataDir);
   FakeImapFlow.instances.length = 0;
@@ -221,7 +237,7 @@ describe("EmailFetcherFetchEmails", () => {
     expect(imap.fetches).toEqual([[1, 2]]);
     expect(imap.fetchQuery).toEqual({ uid: true, source: true });
     expect(imap.fetchOptions).toEqual({ uid: true });
-    expect(imap.lockArgs).toEqual({ name: "INBOX", options: { readOnly: false } });
+    expect(imap.lockArgs).toEqual({ name: "INBOX", options: { readOnly: true } });
     expect(imap.lockReleased).toBe(true);
     expect(imap.logoutCalls).toBe(1);
     expect(batchSaveMock).toHaveBeenCalledTimes(1);
@@ -417,7 +433,65 @@ describe("EmailFetcherFetchEmails", () => {
     expect(EmailDataGetUidState()).toEqual({ uid: 3, uidvalidity: 1 });
   });
 
-  it("uses distinct UUIDs as fallback ids for emails without a Message-ID", async () => {
+  it("holds the marker below a message that fails to parse and retries it next run", async () => {
+    const first = rawEmail(1, "<m1@example.com>");
+    const second = rawEmail(2, "<m2@example.com>").replace(
+      "\r\n\r\n",
+      "\r\nX-Parse-Fail: 1\r\n\r\n",
+    );
+    FakeImapFlow.script = {
+      box: { uidValidity: 1 },
+      searchResults: [1, 2],
+      onFetch: async function* () {
+        yield { uid: 1, source: Buffer.from(first) };
+        yield { uid: 2, source: Buffer.from(second) };
+      },
+    };
+    // Fail the parse of the second message only.
+    simpleParserMock.mockImplementation((source: string) =>
+      source.includes("X-Parse-Fail")
+        ? Promise.reject(new Error("simulated parse failure"))
+        : actualSimpleParser(source),
+    );
+
+    await EmailFetcherFetchEmails(contextSpan, makeConfig());
+
+    // The first message is saved; the marker is held below the failed UID 2
+    // so that message is re-fetched instead of being skipped forever.
+    expect(batchSaveMock).toHaveBeenCalledTimes(1);
+    const saved = batchSaveMock.mock.calls[0][0];
+    expect(saved.map((item: any) => item.messageId)).toEqual([
+      "<m1@example.com>",
+    ]);
+    expect(EmailDataGetUidState()).toEqual({ uid: 1, uidvalidity: 1 });
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("failed to parse"),
+      expect.anything(),
+    );
+
+    // Next run, parser working: the previously failed message is ingested and
+    // the marker advances past it.
+    simpleParserMock.mockImplementation(actualSimpleParser);
+    FakeImapFlow.instances.length = 0;
+    FakeImapFlow.script = {
+      box: { uidValidity: 1 },
+      searchResults: [2],
+      onFetch: async function* () {
+        yield { uid: 2, source: Buffer.from(second) };
+      },
+    };
+
+    await EmailFetcherFetchEmails(contextSpan, makeConfig());
+
+    const retried =
+      batchSaveMock.mock.calls[batchSaveMock.mock.calls.length - 1][0];
+    expect(retried.map((item: any) => item.messageId)).toEqual([
+      "<m2@example.com>",
+    ]);
+    expect(EmailDataGetUidState()).toEqual({ uid: 2, uidvalidity: 1 });
+  });
+
+  it("derives a stable content-hash id for emails without a Message-ID", async () => {
     FakeImapFlow.script = {
       box: { uidValidity: 1 },
       searchResults: [1, 2],
@@ -430,9 +504,26 @@ describe("EmailFetcherFetchEmails", () => {
     expect(saved).toHaveLength(2);
     const [first, second] = saved.map((item: any) => item.messageId);
     expect(first).not.toBe(second);
-    const uuidV4 = /^no-id-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-    expect(first).toMatch(uuidV4);
-    expect(second).toMatch(uuidV4);
+    expect(first).toMatch(/^no-id-[0-9a-f]{64}$/);
+    expect(second).toMatch(/^no-id-[0-9a-f]{64}$/);
+    expect(EmailsDataGetRecordCount()).toBe(2);
+
+    // A forced re-scan (UIDVALIDITY reset / legacy migration) redelivers the
+    // same sources: the content hashes match, so nothing is duplicated.
+    seedUidState(0, 1);
+    FakeImapFlow.instances.length = 0;
+    FakeImapFlow.script = {
+      box: { uidValidity: 1 },
+      searchResults: [1, 2],
+      messages: [rawEmail(1), rawEmail(2)],
+    };
+
+    await EmailFetcherFetchEmails(contextSpan, makeConfig());
+
+    const rescan =
+      batchSaveMock.mock.calls[batchSaveMock.mock.calls.length - 1][0];
+    expect(rescan).toEqual([]);
+    expect(EmailsDataGetRecordCount()).toBe(2);
   });
 
   it("logs an actionable TLS error and fails without disabling verification", async () => {

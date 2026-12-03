@@ -612,6 +612,10 @@ export async function EmailsDataPurgeExpired(): Promise<void> {
   try {
     tmpPath = `${journalFilePath}.tmp`;
     fse.ensureDirSync(path.dirname(journalFilePath));
+    // Records actually written to the compacted file, per message: a
+    // surviving message that had several journal records now has a single
+    // rewritten line, so these counts must replace the pre-compaction ones.
+    const compactedCounts = new Map<string, number>();
     const out = fse.openSync(tmpPath, "w");
     try {
       const seenOrdinals = new Map<string, number>();
@@ -624,6 +628,10 @@ export async function EmailsDataPurgeExpired(): Promise<void> {
         if (knownCount === undefined || ordinal === knownCount) {
           if (!expired.has(item.messageId)) {
             fse.writeSync(out, JSON.stringify(item) + "\n");
+            compactedCounts.set(
+              item.messageId,
+              (compactedCounts.get(item.messageId) || 0) + 1,
+            );
           }
         }
       });
@@ -633,9 +641,13 @@ export async function EmailsDataPurgeExpired(): Promise<void> {
     }
     fse.renameSync(tmpPath, journalFilePath);
     tmpPath = "";
+    // The rewritten file holds exactly the counts captured above; expired
+    // messages were never written, so they are absent. Without this rebuild a
+    // message that had several records keeps its old count while the file
+    // holds one line, and the next purge would drop it entirely.
+    recordCounts = compactedCounts;
     for (const messageId of expired) {
       recordsByMessageId.delete(messageId);
-      recordCounts.delete(messageId);
     }
     for (const id of expiredItemIds) {
       itemById.delete(id);
