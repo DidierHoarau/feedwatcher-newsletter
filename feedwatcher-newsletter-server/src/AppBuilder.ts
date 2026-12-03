@@ -18,7 +18,7 @@ export function buildApp(config: Config): FastifyInstance {
 
   // Security headers are registered before the routes so every response,
   // including /api/status, carries them.
-  SecurityHeadersRegisterHook(fastify);
+  SecurityHeadersRegisterHook(fastify, config);
 
   // gzip/brotli negotiation for feed payloads and HTML pages. The 1 KiB
   // threshold keeps tiny payloads (status, errors) identity-encoded, and a

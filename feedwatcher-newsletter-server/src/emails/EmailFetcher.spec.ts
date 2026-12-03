@@ -254,6 +254,39 @@ describe("EmailFetcherFetchEmails", () => {
     );
   });
 
+  it("inlines cid: image references as data: URIs in the stored body", async () => {
+    const raw = [
+      "From: The Daily <news@example.com>",
+      "Subject: Inline logo",
+      "Date: Wed, 22 Oct 2025 10:00:00 +0000",
+      'Content-Type: multipart/related; boundary="REL"',
+      "",
+      "--REL",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      '<html><body><img src="cid:logo@x" alt="logo"></body></html>',
+      "--REL",
+      "Content-Type: image/png",
+      "Content-ID: <logo@x>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+      "--REL--",
+      "",
+    ].join("\r\n");
+    FakeImapFlow.script = {
+      box: { uidValidity: 1 },
+      searchResults: [1],
+      messages: [raw],
+    };
+
+    await EmailFetcherFetchEmails(contextSpan, makeConfig());
+
+    const saved = batchSaveMock.mock.calls[0][0];
+    expect(saved[0].body).toContain("data:image/png;base64,");
+    expect(saved[0].body).not.toContain("cid:logo@x");
+  });
+
   it("fails the run and keeps the marker when the journal append fails", async () => {
     seedUidState(4, 9);
     FakeImapFlow.script = {

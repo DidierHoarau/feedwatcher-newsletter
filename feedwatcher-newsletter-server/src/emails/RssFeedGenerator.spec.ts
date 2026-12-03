@@ -1,3 +1,4 @@
+import { SaxesParser } from "saxes";
 import * as fs from "fs";
 import * as os from "os";
 import path from "path";
@@ -195,6 +196,57 @@ describe("RssFeedGeneratorBuildFeedById", () => {
         dataDir,
       });
     }
+  });
+});
+
+describe("RssFeedGeneratorBuildFeedById — CDATA safety", () => {
+  function parseTitles(xml: string): string[] {
+    const parser = new SaxesParser();
+    const titles: string[] = [];
+    let current = "";
+    let inTitle = false;
+    parser.on("opentag", (node) => {
+      if (node.name === "title") {
+        inTitle = true;
+        current = "";
+      }
+    });
+    parser.on("text", (text) => {
+      if (inTitle) current += text;
+    });
+    parser.on("cdata", (text) => {
+      if (inTitle) current += text;
+    });
+    parser.on("closetag", (node) => {
+      if (node.name === "title") {
+        titles.push(current);
+        inTitle = false;
+      }
+    });
+    parser.write(xml).close();
+    return titles;
+  }
+
+  it("keeps the feed well-formed when the body and subject contain ]]>", () => {
+    const subject = "Tricky ]]> subject";
+    EmailItemsBatchSave([
+      makeItem({
+        id: "77777777-7777-4777-8777-777777777777",
+        messageId: "<cdata@example.com>",
+        subject,
+        body: "<p>before ]]> after</p>",
+      }),
+    ]);
+
+    const xml = RssFeedGeneratorBuildFeedById(
+      OTelTracer().startSpan("test"),
+      "thedaily",
+      "https://svc.example.com",
+    ) as string;
+
+    // A strict parser rejects a stray `]]>` in character data.
+    expect(() => new SaxesParser().write(xml).close()).not.toThrow();
+    expect(parseTitles(xml)).toContain(subject);
   });
 });
 

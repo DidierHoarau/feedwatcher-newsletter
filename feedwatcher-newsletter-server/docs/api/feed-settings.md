@@ -86,7 +86,9 @@ Unhiding restores the same URL, including its existing token.
   newest first; `itemCount` and `servedItemCount` reflect the union.
 - A request for the source feed (and its archive) redirects with `302` to the
   target's tokenized URL (or bare URL when private URLs are disabled),
-  transitively through the chain.
+  transitively through the chain. The `Location` is an absolute URL derived
+  from `PUBLIC_URL` when configured, so it also works behind a reverse-proxy
+  sub-path; without `PUBLIC_URL` it falls back to the request origin.
 - Hidden wins: a hidden source stays hidden, and a hidden final target makes
   every source return `404`. A source whose target is hidden is not listed.
 - Cycles, self-merges and chains longer than 16 links are rejected on write;

@@ -1,6 +1,6 @@
 {
   "name": "feedwatcher-newsletter",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "description": "Newsletter to RSS feed via IMAP",
   "main": "ecosystem.config.js",
   "scripts": {

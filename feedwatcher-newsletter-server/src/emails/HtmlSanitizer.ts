@@ -2,6 +2,13 @@ import sanitizeHtml from "sanitize-html";
 
 const SUMMARY_MAX_LENGTH = 500;
 
+// Inline (cid:) images are inlined by the mail parser as data:image/* URIs and
+// stored in the body. Keep them, but bound their size: a URI longer than this
+// is replaced by a placeholder so a hostile body cannot bloat every response.
+export const INLINE_IMAGE_MAX_LENGTH = 512 * 1024;
+const INLINE_IMAGE_PLACEHOLDER_ALT = "[inline image unavailable]";
+const REMOTE_IMAGE_PLACEHOLDER_ALT = "[remote image blocked]";
+
 // Inline styles are allowlisted for presentation only: `<style>` blocks and
 // remote CSS stay banned, no value may load a URL or execute code. Each regex
 // is anchored because sanitize-html matches declarations with RegExp.test.
@@ -104,6 +111,9 @@ function buildSanitizeOptions(
       "font",
     ]),
     allowedSchemes: ["http", "https", "mailto"],
+    // data: is allowed on <img> only, so inlined newsletter images render while
+    // data: stays refused for href/cite.
+    allowedSchemesByTag: { img: ["http", "https", "data"] },
     allowedAttributes: {
       ...sanitizeHtml.defaults.allowedAttributes,
       "*": ["style", "align", "valign"],
@@ -143,7 +153,7 @@ function buildSanitizeOptions(
     transformTags: {
       a: sanitizeHtml.simpleTransform("a", { target: "_blank", rel: "noopener noreferrer nofollow" }),
       img: (tagName, attribs) =>
-        blockRemoteImages ? blockRemoteImageSource(tagName, attribs) : { tagName, attribs },
+        normalizeImageSource(tagName, attribs, blockRemoteImages),
     },
     exclusiveFilter: (frame) => {
       if (!stripTrackingPixels || frame.tag !== "img") {
@@ -166,23 +176,51 @@ function buildSanitizeOptions(
   };
 }
 
-// Privacy: remove the source of remote images so the reader's browser never
-// contacts the sender. The image stays in place (with its layout attributes
-// and alt/title) so the newsletter structure is preserved; relative and
-// already-disallowed sources are left to the regular sanitizer.
-function blockRemoteImageSource(
+// Normalize every image source in one place: inline data:image/* URIs (the mail
+// parser's inlined cid: references) are kept up to the size cap; cid: leftovers,
+// oversized or non-image data: URIs and (when enabled) remote http/https sources
+// lose their src and get an inert placeholder alt. Relative sources untouched.
+function normalizeImageSource(
   tagName: string,
   attribs: Record<string, string>,
+  blockRemoteImages: boolean,
 ): { tagName: string; attribs: Record<string, string> } {
-  const src = (attribs.src || "").trim().toLowerCase();
-  const isRemote =
-    src.startsWith("http://") || src.startsWith("https://") || src.startsWith("//");
-  if (!isRemote) {
+  const src = (attribs.src || "").trim();
+  if (src === "") {
     return { tagName, attribs };
   }
+  const lower = src.toLowerCase();
+  if (lower.startsWith("cid:")) {
+    return stripImageSource(tagName, attribs, INLINE_IMAGE_PLACEHOLDER_ALT);
+  }
+  if (lower.startsWith("data:")) {
+    if (/^data:image\//i.test(src) && src.length <= INLINE_IMAGE_MAX_LENGTH) {
+      return { tagName, attribs };
+    }
+    return stripImageSource(tagName, attribs, INLINE_IMAGE_PLACEHOLDER_ALT);
+  }
+  if (blockRemoteImages && isRemoteImageSource(src)) {
+    return stripImageSource(tagName, attribs, REMOTE_IMAGE_PLACEHOLDER_ALT);
+  }
+  return { tagName, attribs };
+}
+
+// Privacy: remove the source of remote images so the reader's browser never
+// contacts the sender. The image stays in place (with its layout attributes
+// and alt/title) so the newsletter structure is preserved.
+function isRemoteImageSource(src: string): boolean {
+  const lower = src.toLowerCase();
+  return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//");
+}
+
+function stripImageSource(
+  tagName: string,
+  attribs: Record<string, string>,
+  altFallback: string,
+): { tagName: string; attribs: Record<string, string> } {
   const { src: _src, ...rest } = attribs;
   if (!rest.alt || rest.alt.trim() === "") {
-    rest.alt = "[remote image blocked]";
+    rest.alt = altFallback;
   }
   return { tagName, attribs: rest };
 }

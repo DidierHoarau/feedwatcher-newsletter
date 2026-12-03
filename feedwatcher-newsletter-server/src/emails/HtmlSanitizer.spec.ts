@@ -2,6 +2,7 @@ import {
   HtmlSanitizerGetTextSummary,
   HtmlSanitizerSanitize,
   HtmlSanitizerTextToHtml,
+  INLINE_IMAGE_MAX_LENGTH,
 } from "./HtmlSanitizer";
 
 describe("HtmlSanitizerSanitize", () => {
@@ -162,6 +163,56 @@ describe("HtmlSanitizerSanitize remote image blocking", () => {
     expect(kept).not.toContain("tracker.example");
     // Block off + strip on: the pixel is still removed.
     expect(HtmlSanitizerSanitize(pixel, true, false)).not.toContain("<img");
+  });
+});
+
+describe("HtmlSanitizerSanitize inline images", () => {
+  const smallDataUri = "data:image/png;base64,iVBORw0KGgo=";
+
+  it("keeps small data:image sources with remote blocking on and off", () => {
+    const html = `<img src="${smallDataUri}" alt="logo" width="40" height="40">`;
+    expect(HtmlSanitizerSanitize(html)).toContain(`src="${smallDataUri}"`);
+    expect(HtmlSanitizerSanitize(html, true, true)).toContain(
+      `src="${smallDataUri}"`,
+    );
+  });
+
+  it("replaces an oversized data: image with a placeholder", () => {
+    const oversized = `data:image/png;base64,${"A".repeat(INLINE_IMAGE_MAX_LENGTH)}`;
+    const out = HtmlSanitizerSanitize(
+      `<img src="${oversized}" title="Big" width="600" height="400">`,
+    );
+    expect(out).not.toContain("data:image");
+    expect(out).not.toContain("src=");
+    expect(out).toContain('alt="[inline image unavailable]"');
+    expect(out).toContain('title="Big"');
+    expect(out).toContain('width="600"');
+    expect(out).toContain('height="400"');
+  });
+
+  it("keeps an existing alt when the data: image is oversized", () => {
+    const oversized = `data:image/png;base64,${"A".repeat(INLINE_IMAGE_MAX_LENGTH)}`;
+    const out = HtmlSanitizerSanitize(
+      `<img src="${oversized}" alt="Chart">`,
+    );
+    expect(out).not.toContain("src=");
+    expect(out).toContain('alt="Chart"');
+  });
+
+  it("placeholders a leftover cid: reference", () => {
+    const out = HtmlSanitizerSanitize('<img src="cid:logo@x" width="10">');
+    expect(out).not.toContain("cid:");
+    expect(out).not.toContain("src=");
+    expect(out).toContain('alt="[inline image unavailable]"');
+    expect(out).toContain('width="10"');
+  });
+
+  it("placeholders non-image data: URIs", () => {
+    const out = HtmlSanitizerSanitize(
+      '<img src="data:text/html;base64,PHNjcmlwdD4=">',
+    );
+    expect(out).not.toContain("src=");
+    expect(out).toContain('alt="[inline image unavailable]"');
   });
 });
 

@@ -100,6 +100,11 @@ export class Config extends ConfigBase {
   // request-based feed URLs. Restart-only. Default false (headers ignored).
   public TRUST_PROXY = false;
 
+  // Send Strict-Transport-Security; enable only when the public endpoint is
+  // HTTPS (directly or via a TLS-terminating proxy). Off by default so a
+  // plain-HTTP deployment is unchanged.
+  public HSTS_ENABLED = false;
+
   // Feed control: comma-separated sender name/email fragments whose emails
   // are never ingested or listed as feeds
   public SENDER_IGNORE_LIST = "";
@@ -148,6 +153,7 @@ export class Config extends ConfigBase {
     this.addConfigField({ field: "AUTH_USERNAME" });
     this.addConfigField({ field: "AUTH_PASSWORD", sensitive: true });
     this.addConfigField({ field: "TRUST_PROXY" });
+    this.addConfigField({ field: "HSTS_ENABLED" });
     this.addConfigField({ field: "SENDER_IGNORE_LIST" });
     this.addConfigField({ field: "FEED_OVERRIDES" });
     this.addConfigField({ field: "PUBLIC_URL" });
