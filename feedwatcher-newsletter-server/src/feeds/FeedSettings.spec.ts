@@ -173,6 +173,21 @@ describe("FeedSettingsSave", () => {
       ),
     ).toEqual(["version: must be 1"]);
   });
+
+  it("rejects a __proto__ feed id from a JSON body without polluting Object.prototype", () => {
+    initTmp();
+    const raw = JSON.parse(
+      '{"version":1,"feeds":{"__proto__":{"title":"POLLUTED"}}}',
+    );
+    expect(expectValidationError(() => FeedSettingsSave(raw))).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("feeds.__proto__: invalid feed id"),
+      ]),
+    );
+    expect(
+      (Object.prototype as unknown as Record<string, unknown>).title,
+    ).toBeUndefined();
+  });
 });
 
 describe("FeedSettings reload", () => {

@@ -159,7 +159,9 @@ rules. It never renders credentials or capability URLs.
 `application/x-www-form-urlencoded` and requires the hidden `csrf` field that
 `GET /manage` embedded. A missing or wrong token returns `403`. A validation
 error re-renders the page with `400` and an escaped message; a successful save
-redirects (`303`) to `/manage?saved=1`.
+redirects (`303`) to `/manage?saved=1`. Feed ids are validated against the
+shared pattern and the reserved object keys `__proto__`, `constructor` and
+`prototype` are rejected before the settings map is built.
 
 The form token is generated per process, so the form UI targets a
 single-instance deployment. Multi-replica deployments should write through the

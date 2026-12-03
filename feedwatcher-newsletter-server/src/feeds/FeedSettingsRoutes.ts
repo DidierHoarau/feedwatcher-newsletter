@@ -6,6 +6,7 @@ import {
   FeedManagementSummary,
 } from "../emails/EmailsData";
 import {
+  FEED_ID_PATTERN,
   FeedSetting,
   FeedSettingsGet,
   FeedSettingsSave,
@@ -149,12 +150,29 @@ const FEED_FIELD_PATTERN =
   /^feed\.(.+)\.(title|hidden|maxItems|blockRemoteImages|stripTrackingPixels|mergeInto)$/;
 const SENDER_FIELD_PATTERN = /^sender\.(\d+)\.(match|feedId|title)$/;
 
+// Form keys are attacker-controlled: reject ids that would resolve to an
+// inherited property of a plain object before indexing the feeds map.
+const RESERVED_FEED_IDS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isValidFormFeedId(feedId: string): boolean {
+  return FEED_ID_PATTERN.test(feedId) && !RESERVED_FEED_IDS.has(feedId);
+}
+
 function formToDocument(values: URLSearchParams): Record<string, unknown> {
-  const feeds: Record<string, Record<string, unknown>> = {};
+  const feeds = Object.create(null) as Record<string, Record<string, unknown>>;
+  const errors: string[] = [];
+  const rejected = new Set<string>();
   for (const [key, value] of values.entries()) {
     const match = FEED_FIELD_PATTERN.exec(key);
     if (!match) continue;
     const [, feedId, field] = match;
+    if (!isValidFormFeedId(feedId)) {
+      if (!rejected.has(feedId)) {
+        errors.push(`feeds.${feedId}: invalid feed id`);
+        rejected.add(feedId);
+      }
+      continue;
+    }
     const entry = feeds[feedId] ?? (feeds[feedId] = {});
     if (field === "title" || field === "mergeInto") {
       const trimmed = value.trim();
@@ -168,6 +186,9 @@ function formToDocument(values: URLSearchParams): Record<string, unknown> {
     }
     const parsed = parseBooleanField(value);
     if (parsed !== undefined) entry[field] = parsed;
+  }
+  if (errors.length > 0) {
+    throw new FeedSettingsValidationError(errors);
   }
 
   const senderRows = new Map<number, { match: string; feedId: string; title: string }>();

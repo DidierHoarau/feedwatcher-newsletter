@@ -283,4 +283,29 @@ describe("POST /manage", () => {
     expect(response.body).toContain("sender match is required");
     expect(fs.existsSync(settingsPath())).toBe(false);
   });
+
+  it.each(["__proto__", "constructor", "prototype"])(
+    "rejects the reserved feed id %s without polluting Object.prototype",
+    async (feedId) => {
+      const token = await csrf();
+      const response = await fastify.inject({
+        method: "POST",
+        url: "/manage",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: formBody({
+          csrf: token,
+          [`feed.${feedId}.title`]: "POLLUTED",
+        }),
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.body).toContain("invalid feed id");
+      expect(response.body).not.toContain("<script>");
+      expect(
+        (Object.prototype as unknown as Record<string, unknown>).title,
+      ).toBeUndefined();
+      expect(({} as Record<string, unknown>).title).toBeUndefined();
+      expect(fs.existsSync(settingsPath())).toBe(false);
+      expect(schedulerMock).not.toHaveBeenCalled();
+    },
+  );
 });
