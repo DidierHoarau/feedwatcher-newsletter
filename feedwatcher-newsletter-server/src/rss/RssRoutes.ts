@@ -10,9 +10,16 @@ import {
   EmailsDataGetFeedLastModified,
   EmailsDataGetLastModified,
   EmailItemGetEffectiveDateReceived,
-  EmailItemsListById,
+  EmailItemsCountById,
+  EmailItemsListByIdRange,
+  EmailItemsListByIdWindow,
 } from "../emails/EmailsData";
 import { SanitizedBodyCacheGet } from "../emails/SanitizedBodyCache";
+import {
+  RssFeedDocumentCacheGet,
+  RssFeedDocumentCacheKey,
+  RssFeedDocumentCachePut,
+} from "../emails/RssFeedDocumentCache";
 import {
   FeedIdentityGetFeedUrlId,
   FeedIdentityGetTitle,
@@ -27,6 +34,7 @@ import {
   FeedSettingsResolveMergeTarget,
 } from "../feeds/FeedSettings";
 import {
+  FeedListingArchivePage,
   FeedListingFilter,
   FeedListingGetBaseUrl,
   FeedListingGetFeeds,
@@ -185,30 +193,53 @@ export class RssRoutes {
         }
 
         const baseUrl = FeedListingGetBaseUrl(this.config, request);
-        const xml = RssFeedGeneratorBuildFeedById(
-          span,
+        const stripTrackingPixels = FeedSettingsGetStripTrackingPixels(
           finalFeedId,
-          baseUrl,
-          FeedSettingsGetStripTrackingPixels(
-            finalFeedId,
-            this.config.EMAIL_STRIP_TRACKING_PIXELS,
-          ),
-          FeedSettingsGetBlockRemoteImages(
-            finalFeedId,
-            this.config.EMAIL_BLOCK_REMOTE_IMAGES,
-          ),
-          FeedSettingsGetMaxItems(finalFeedId, this.config.FEED_MAX_ITEMS),
+          this.config.EMAIL_STRIP_TRACKING_PIXELS,
         );
-        if (xml === undefined) {
-          logger.info(`Unknown feed id: ${finalFeedId}`, span);
-          reply.code(404);
-          return reply.send({ error: "Feed not found" });
+        const blockRemoteImages = FeedSettingsGetBlockRemoteImages(
+          finalFeedId,
+          this.config.EMAIL_BLOCK_REMOTE_IMAGES,
+        );
+        const maxItems = FeedSettingsGetMaxItems(
+          finalFeedId,
+          this.config.FEED_MAX_ITEMS,
+        );
+        // The validators are resolved once and feed both the cache key and the
+        // document, so a cached document always matches its ETag/Last-Modified.
+        const lastModifiedMs = EmailsDataGetFeedLastModified(finalFeedId);
+        const cacheKey = RssFeedDocumentCacheKey({
+          feedId: finalFeedId,
+          baseUrl,
+          stripTrackingPixels,
+          blockRemoteImages,
+          maxItems,
+          lastModifiedMs,
+        });
+        let document = RssFeedDocumentCacheGet(cacheKey);
+        if (!document) {
+          const xml = RssFeedGeneratorBuildFeedById(
+            span,
+            finalFeedId,
+            baseUrl,
+            stripTrackingPixels,
+            blockRemoteImages,
+            maxItems,
+            lastModifiedMs,
+          );
+          if (xml === undefined) {
+            logger.info(`Unknown feed id: ${finalFeedId}`, span);
+            reply.code(404);
+            return reply.send({ error: "Feed not found" });
+          }
+          document = RssFeedDocumentCachePut(cacheKey, xml);
         }
 
         return HttpConditionalSend(request, reply, {
-          body: xml,
+          body: document.xml,
+          etag: document.etag,
           contentType: "application/rss+xml; charset=utf-8",
-          lastModifiedMs: EmailsDataGetFeedLastModified(finalFeedId),
+          lastModifiedMs,
         });
       }),
     );
@@ -247,8 +278,8 @@ export class RssRoutes {
           );
           return reply.send();
         }
-        const items = EmailItemsListById(finalFeedId);
-        if (items.length === 0) {
+        const totalCount = EmailItemsCountById(finalFeedId);
+        if (totalCount === 0) {
           logger.info(`Unknown feed id: ${finalFeedId}`, span);
           reply.code(404);
           return reply.send({ error: "Feed not found" });
@@ -263,7 +294,19 @@ export class RssRoutes {
           finalFeedId,
           this.config.EMAIL_BLOCK_REMOTE_IMAGES,
         );
-        const archiveItems = items.map((item) => ({
+        // One bounded page per request: the archive can never become an
+        // unbounded response, even for a high-volume sender.
+        const page = FeedListingArchivePage(
+          (request.query as { page?: unknown } | undefined)?.page,
+          this.config.FEED_ARCHIVE_PAGE_SIZE,
+          totalCount,
+        );
+        const pageItems = EmailItemsListByIdRange(
+          finalFeedId,
+          page.offset,
+          page.limit,
+        );
+        const archiveItems = pageItems.map((item) => ({
           id: item.id,
           subject: item.subject,
           date: EmailItemGetEffectiveDateReceived(item),
@@ -275,23 +318,35 @@ export class RssRoutes {
             blockRemoteImages,
           ).summary,
         }));
+        const newest = EmailItemsListByIdWindow(finalFeedId, 1)[0];
+        const archivePath = `/rss/${FeedIdentityGetFeedUrlId(finalFeedId)}/archive`;
         return HttpConditionalSend(request, reply, {
           body: renderFeedArchivePage(
             {
               title:
                 FeedSettingsGetForFeed(finalFeedId)?.title ??
-                FeedIdentityGetTitle(
-                  items[0].senderName,
-                  items[0].senderEmail,
-                ),
+                FeedIdentityGetTitle(newest.senderName, newest.senderEmail),
               feedUrl,
               archiveUrl: `${feedUrl}/archive`,
             },
             archiveItems,
             FeedListingServedItemCount(
               FeedSettingsGetMaxItems(finalFeedId, this.config.FEED_MAX_ITEMS),
-              items.length,
+              totalCount,
             ),
+            {
+              page: page.page,
+              pageCount: page.pageCount,
+              totalCount: page.totalCount,
+              newerUrl:
+                page.page > 1
+                  ? `${archivePath}?page=${page.page - 1}`
+                  : undefined,
+              olderUrl:
+                page.page < page.pageCount
+                  ? `${archivePath}?page=${page.page + 1}`
+                  : undefined,
+            },
           ),
           contentType: "text/html; charset=utf-8",
           lastModifiedMs: EmailsDataGetFeedLastModified(finalFeedId),

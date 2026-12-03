@@ -16,8 +16,12 @@ import {
   EmailItemGetById,
   EmailItemGetEffectiveDateReceived,
   EmailItemsBatchSave,
+  EmailItemsCountById,
   EmailItemsGetExistingIds,
   EmailItemsListById,
+  EmailItemsListByIdRange,
+  EmailItemsListByIdWindow,
+  EmailItemsNeighboursById,
   EmailsDataPurgeExpired,
 } from "./EmailsData";
 import { FeedSettingsSave } from "../feeds/FeedSettings";
@@ -989,6 +993,122 @@ describe("feed settings in the index", () => {
     const ids = EmailFeedsListAll().map((feed) => feed.feedId);
     expect(ids).toContain("separate");
     expect(ids).toContain("ab");
+  });
+});
+
+describe("bounded accessors", () => {
+  const ids = [
+    "aaaa0001-0000-4000-8000-000000000001",
+    "aaaa0002-0000-4000-8000-000000000002",
+    "aaaa0003-0000-4000-8000-000000000003",
+  ];
+
+  beforeEach(() => {
+    EmailItemsBatchSave(
+      ids.map((id, index) =>
+        makeItem({
+          id,
+          messageId: `<bounded-${index}@example.com>`,
+          subject: `Bounded ${index + 1}`,
+          dateReceived: `2026-10-${15 + index}T08:00:00.000Z`,
+          dateCreated: `2026-10-${15 + index}T08:00:00.000Z`,
+        }),
+      ),
+    );
+  });
+
+  it("EmailItemsListByIdWindow returns the newest N, all for 0, none for unknown", () => {
+    expect(EmailItemsListByIdWindow("thedaily", 2).map((item) => item.id)).toEqual([
+      ids[2],
+      ids[1],
+    ]);
+    expect(EmailItemsListByIdWindow("thedaily", 0)).toHaveLength(3);
+    expect(EmailItemsListByIdWindow("thedaily", -1)).toHaveLength(3);
+    expect(EmailItemsListByIdWindow("thedaily", 10)).toHaveLength(3);
+    expect(EmailItemsListByIdWindow("ghost", 2)).toEqual([]);
+  });
+
+  it("EmailItemsListByIdRange clamps offset and limit", () => {
+    expect(
+      EmailItemsListByIdRange("thedaily", 0, 2).map((item) => item.id),
+    ).toEqual([ids[2], ids[1]]);
+    expect(
+      EmailItemsListByIdRange("thedaily", 2, 2).map((item) => item.id),
+    ).toEqual([ids[0]]);
+    expect(EmailItemsListByIdRange("thedaily", 5, 2)).toEqual([]);
+    expect(
+      EmailItemsListByIdRange("thedaily", -3, 2).map((item) => item.id),
+    ).toEqual([ids[2], ids[1]]);
+    expect(EmailItemsListByIdRange("thedaily", 0, 0)).toEqual([]);
+    expect(EmailItemsListByIdRange("ghost", 0, 2)).toEqual([]);
+  });
+
+  it("EmailItemsCountById counts without copying the array", () => {
+    expect(EmailItemsCountById("thedaily")).toBe(3);
+    expect(EmailItemsCountById("ghost")).toBe(0);
+  });
+
+  it("EmailItemsNeighboursById resolves first, middle and last items", () => {
+    const middle = EmailItemsNeighboursById("thedaily", ids[1]);
+    expect(middle?.previous?.id).toBe(ids[2]);
+    expect(middle?.next?.id).toBe(ids[0]);
+
+    const newest = EmailItemsNeighboursById("thedaily", ids[2]);
+    expect(newest?.previous).toBeUndefined();
+    expect(newest?.next?.id).toBe(ids[1]);
+
+    const oldest = EmailItemsNeighboursById("thedaily", ids[0]);
+    expect(oldest?.previous?.id).toBe(ids[1]);
+    expect(oldest?.next).toBeUndefined();
+
+    expect(EmailItemsNeighboursById("thedaily", "missing")).toBeUndefined();
+    expect(EmailItemsNeighboursById("ghost", ids[0])).toBeUndefined();
+  });
+});
+
+describe("navigation across feed settings", () => {
+  const dailyId = "bbbb0001-0000-4000-8000-000000000001";
+  const brewId = "bbbb0002-0000-4000-8000-000000000002";
+
+  beforeEach(() => {
+    EmailItemsBatchSave([
+      makeItem({
+        id: dailyId,
+        messageId: "<nav-daily@example.com>",
+        dateReceived: "2026-10-15T08:00:00.000Z",
+        dateCreated: "2026-10-15T08:00:00.000Z",
+      }),
+      makeItem({
+        id: brewId,
+        messageId: "<nav-brew@example.com>",
+        senderName: "Morning Brew",
+        senderEmail: "brew@morningbrew.com",
+        dateReceived: "2026-10-16T08:00:00.000Z",
+        dateCreated: "2026-10-16T08:00:00.000Z",
+      }),
+    ]);
+  });
+
+  afterEach(() => {
+    FeedSettingsSave({ version: 1, feeds: {} });
+  });
+
+  it("resolves a merged source item through the target feed", () => {
+    FeedSettingsSave({
+      version: 1,
+      feeds: { morningbrew: { mergeInto: "thedaily" } },
+    });
+    // The merged group is newest-first: brew (10-16) precedes daily (10-15).
+    const neighbours = EmailItemsNeighboursById("thedaily", brewId);
+    expect(neighbours?.previous).toBeUndefined();
+    expect(neighbours?.next?.id).toBe(dailyId);
+    // The source id no longer owns the item.
+    expect(EmailItemsNeighboursById("morningbrew", brewId)).toBeUndefined();
+  });
+
+  it("returns undefined for a hidden feed", () => {
+    FeedSettingsSave({ version: 1, feeds: { thedaily: { hidden: true } } });
+    expect(EmailItemsNeighboursById("thedaily", dailyId)).toBeUndefined();
   });
 });
 

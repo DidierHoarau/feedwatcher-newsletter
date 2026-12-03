@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyRequest } from "fastify";
 import { Config } from "../Config";
 import { OTelLogger, OTelRequestSpan, OTelRunWithRequestContext } from "../OTelContext";
-import { EmailItemGetById, EmailItemsListById } from "../emails/EmailsData";
+import { EmailItemGetById, EmailItemsNeighboursById } from "../emails/EmailsData";
 import { SanitizedBodyCacheGet } from "../emails/SanitizedBodyCache";
 import {
   FeedIdentityGetFeedId,
@@ -36,9 +36,8 @@ function buildViewNavigation(
   if (FeedSettingsIsHidden(feedId)) {
     return {};
   }
-  const items = EmailItemsListById(feedId);
-  const index = items.findIndex((item) => item.id === email.id);
-  if (index === -1) {
+  const neighbours = EmailItemsNeighboursById(feedId, email.id);
+  if (!neighbours) {
     return {};
   }
   return {
@@ -50,8 +49,8 @@ function buildViewNavigation(
         FeedSettingsGetForFeed(feedId)?.title ??
         FeedIdentityGetTitle(email.senderName, email.senderEmail),
     },
-    previous: index > 0 ? items[index - 1] : undefined,
-    next: index + 1 < items.length ? items[index + 1] : undefined,
+    previous: neighbours.previous,
+    next: neighbours.next,
   };
 }
 

@@ -3,7 +3,7 @@ import { Config } from "../Config";
 import {
   EmailFeedsListAll,
   EmailItemGetEffectiveDateReceived,
-  EmailItemsListById,
+  EmailItemsListByIdWindow,
   FeedSummary,
 } from "../emails/EmailsData";
 import { SanitizedBodyCacheGet } from "../emails/SanitizedBodyCache";
@@ -40,6 +40,45 @@ export function FeedListingServedItemCount(
   itemCount: number,
 ): number {
   return maxItems > 0 ? Math.min(itemCount, maxItems) : itemCount;
+}
+
+// The archive is bounded by pagination so a high-volume sender cannot turn it
+// into one unbounded response. The page size is normalized/clamped here so a
+// misconfiguration can never reintroduce an unbounded page.
+export const FEED_ARCHIVE_PAGE_SIZE_DEFAULT = 50;
+export const FEED_ARCHIVE_PAGE_SIZE_MAX = 200;
+
+export interface FeedArchivePage {
+  page: number;
+  pageSize: number;
+  pageCount: number;
+  totalCount: number;
+  offset: number;
+  limit: number;
+}
+
+export function FeedListingArchivePage(
+  pageParam: unknown,
+  pageSize: number,
+  totalCount: number,
+): FeedArchivePage {
+  const normalizedSize =
+    Number.isInteger(pageSize) && pageSize > 0
+      ? Math.min(pageSize, FEED_ARCHIVE_PAGE_SIZE_MAX)
+      : FEED_ARCHIVE_PAGE_SIZE_DEFAULT;
+  const total = Number.isFinite(totalCount) ? Math.max(0, Math.trunc(totalCount)) : 0;
+  const pageCount = Math.max(1, Math.ceil(total / normalizedSize));
+  const parsed =
+    typeof pageParam === "string"
+      ? Number.parseInt(pageParam, 10)
+      : typeof pageParam === "number"
+        ? Math.trunc(pageParam)
+        : NaN;
+  const requested = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+  const page = Math.min(requested, pageCount);
+  const offset = (page - 1) * normalizedSize;
+  const limit = Math.min(normalizedSize, Math.max(0, total - offset));
+  return { page, pageSize: normalizedSize, pageCount, totalCount: total, offset, limit };
 }
 
 export function FeedListingGetFeeds(
@@ -137,16 +176,20 @@ export function FeedListingGetPreview(
     feedId,
     config.EMAIL_BLOCK_REMOTE_IMAGES,
   );
-  return EmailItemsListById(feedId)
-    .slice(0, Math.max(0, limit))
-    .map((item) => ({
-      id: item.id,
-      subject: item.subject,
-      date: EmailItemGetEffectiveDateReceived(item),
-      summary: SanitizedBodyCacheGet(
-        item,
-        stripTrackingPixels,
-        blockRemoteImages,
-      ).summary,
-    }));
+  const effectiveLimit = Math.max(0, limit);
+  if (effectiveLimit === 0) {
+    // A window limit of 0 means "all" to the accessor; a preview of zero is
+    // simply empty.
+    return [];
+  }
+  return EmailItemsListByIdWindow(feedId, effectiveLimit).map((item) => ({
+    id: item.id,
+    subject: item.subject,
+    date: EmailItemGetEffectiveDateReceived(item),
+    summary: SanitizedBodyCacheGet(
+      item,
+      stripTrackingPixels,
+      blockRemoteImages,
+    ).summary,
+  }));
 }

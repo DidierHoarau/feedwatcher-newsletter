@@ -20,6 +20,7 @@ import {
   SanitizedBodyCacheEvict,
   SanitizedBodyCacheReset,
 } from "./SanitizedBodyCache";
+import { RssFeedDocumentCacheReset } from "./RssFeedDocumentCache";
 
 const logger = OTelLogger().createModuleLogger("EmailsData");
 
@@ -68,6 +69,9 @@ interface FeedIndex {
   identityGeneration: number;
   settingsGeneration: number;
   itemsByFeedId: Map<string, EmailItem[]>;
+  // Item id -> its feed and position in that feed's newest-first window, so
+  // /view navigation is O(1) instead of a scan of every retained item.
+  itemPositionById: Map<string, { feedId: string; index: number }>;
   summaries: FeedSummary[];
   managementSummaries: FeedManagementSummary[];
   lastModifiedByFeed: Map<string, number>;
@@ -239,6 +243,7 @@ export function EmailsDataInit(
   feedMutationAtMs = new Map();
   loggedCollisions = new Set();
   SanitizedBodyCacheReset();
+  RssFeedDocumentCacheReset();
   uidState = readUidStateFromDisk();
   let recordCount = 0;
   walkJournalLines((item) => {
@@ -452,8 +457,13 @@ function buildFeedIndex(
   }
 
   const summaries: FeedSummary[] = [];
+  const itemPositionById = new Map<
+    string,
+    { feedId: string; index: number }
+  >();
   for (const [feedId, items] of itemsByFeedId) {
     items.sort((a, b) => effectiveReceivedMs(b) - effectiveReceivedMs(a));
+    items.forEach((item, index) => itemPositionById.set(item.id, { feedId, index }));
     const latest = items[0];
     summaries.push({
       feedId,
@@ -479,6 +489,7 @@ function buildFeedIndex(
     identityGeneration,
     settingsGeneration,
     itemsByFeedId,
+    itemPositionById,
     summaries,
     managementSummaries,
     lastModifiedByFeed,
@@ -538,6 +549,62 @@ export function EmailFeedIdsListAllForTokens(): string[] {
 export function EmailItemsListById(id: string): EmailItem[] {
   const items = ensureFeedIndex().itemsByFeedId.get(id);
   return items ? items.slice() : [];
+}
+
+// Number of retained items in a visible feed, without copying the array.
+export function EmailItemsCountById(id: string): number {
+  return ensureFeedIndex().itemsByFeedId.get(id)?.length ?? 0;
+}
+
+// Newest `limit` items of a feed (limit <= 0 means "all"). Served cost tracks
+// the requested window instead of the retained feed size.
+export function EmailItemsListByIdWindow(id: string, limit: number): EmailItem[] {
+  const items = ensureFeedIndex().itemsByFeedId.get(id);
+  if (!items) {
+    return [];
+  }
+  if (limit <= 0) {
+    return items.slice();
+  }
+  return items.slice(0, limit);
+}
+
+// A page of a feed's newest-first items, for the paginated archive.
+export function EmailItemsListByIdRange(
+  id: string,
+  offset: number,
+  limit: number,
+): EmailItem[] {
+  const items = ensureFeedIndex().itemsByFeedId.get(id);
+  if (!items) {
+    return [];
+  }
+  const start = Math.min(Math.max(0, offset), items.length);
+  return items.slice(start, start + Math.max(0, limit));
+}
+
+// Newer/older neighbours of one item inside a visible feed, O(1) through the
+// position map. Undefined when the item is not part of that feed.
+export function EmailItemsNeighboursById(
+  feedId: string,
+  itemId: string,
+): { previous?: EmailItem; next?: EmailItem } | undefined {
+  const index = ensureFeedIndex();
+  const position = index.itemPositionById.get(itemId);
+  if (!position || position.feedId !== feedId) {
+    return undefined;
+  }
+  const items = index.itemsByFeedId.get(feedId);
+  if (!items) {
+    return undefined;
+  }
+  return {
+    previous: position.index > 0 ? items[position.index - 1] : undefined,
+    next:
+      position.index + 1 < items.length
+        ? items[position.index + 1]
+        : undefined,
+  };
 }
 
 // Look up one email by its item id (uuid) for the /view/:emailId pages.

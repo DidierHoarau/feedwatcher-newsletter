@@ -87,6 +87,10 @@ export class Config extends ConfigBase {
   // Retention still decides what is stored; the archive lists everything retained.
   public FEED_MAX_ITEMS = 200;
 
+  // Archive pagination: emails per page of the per-feed HTML archive. The
+  // accessor clamps it to [1, 200] so the archive stays a bounded response.
+  public FEED_ARCHIVE_PAGE_SIZE = 50;
+
   // Access control: optional HTTP Basic auth protecting /, /rss/* and /view/*.
   // Enabled when AUTH_PASSWORD is non-empty; disabled by default.
   public AUTH_USERNAME = "feedwatcher";
@@ -140,6 +144,7 @@ export class Config extends ConfigBase {
     this.addConfigField({ field: "FEED_PRIVATE_URLS" });
     this.addConfigField({ field: "FEED_PRIVATE_URLS_STRICT" });
     this.addConfigField({ field: "FEED_MAX_ITEMS" });
+    this.addConfigField({ field: "FEED_ARCHIVE_PAGE_SIZE" });
     this.addConfigField({ field: "AUTH_USERNAME" });
     this.addConfigField({ field: "AUTH_PASSWORD", sensitive: true });
     this.addConfigField({ field: "TRUST_PROXY" });

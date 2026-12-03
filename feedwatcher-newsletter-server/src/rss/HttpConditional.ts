@@ -47,6 +47,9 @@ export interface ConditionalResponse {
   body: string;
   contentType: string;
   lastModifiedMs: number;
+  // Precomputed validator (e.g. from the serialized-document cache). When
+  // omitted the ETag is derived from the body.
+  etag?: string;
   extraHeaders?: Record<string, string>;
 }
 
@@ -57,7 +60,7 @@ export function HttpConditionalSend(
   reply: FastifyReply,
   response: ConditionalResponse,
 ): FastifyReply {
-  const etag = HttpConditionalEtag(response.body);
+  const etag = response.etag ?? HttpConditionalEtag(response.body);
   reply.header("ETag", etag);
   reply.header("Last-Modified", new Date(response.lastModifiedMs).toUTCString());
   reply.header("Cache-Control", "private, no-cache");
