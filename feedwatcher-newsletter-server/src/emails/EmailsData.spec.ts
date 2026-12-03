@@ -469,6 +469,57 @@ describe("journal store", () => {
     expect(EmailItemsGetExistingIds()).toEqual(new Set(["<dup@example.com>"]));
   });
 
+  it("keeps a multi-record message across repeated purges and a restart", async () => {
+    EmailItemsBatchSave([
+      makeItem({
+        id: "11111111-1111-4111-8111-111111111111",
+        messageId: "<keep@example.com>",
+        subject: "First version",
+      }),
+      makeItem({
+        id: "22222222-2222-4222-8222-222222222222",
+        messageId: "<keep@example.com>",
+        subject: "Latest version",
+      }),
+      makeItem({
+        id: "33333333-3333-4333-8333-333333333333",
+        messageId: "<old1@example.com>",
+        dateReceived: "2020-01-01T00:00:00.000Z",
+        dateCreated: "2020-01-01T00:00:00.000Z",
+      }),
+    ]);
+
+    await EmailsDataPurgeExpired();
+
+    EmailItemsBatchSave([
+      makeItem({
+        id: "44444444-4444-4444-8444-444444444444",
+        messageId: "<old2@example.com>",
+        dateReceived: "2020-01-01T00:00:00.000Z",
+        dateCreated: "2020-01-01T00:00:00.000Z",
+      }),
+    ]);
+
+    await EmailsDataPurgeExpired();
+
+    // The multi-record message survived both compactions: its record count was
+    // rebuilt to 1 after the first purge, so the second one did not drop it.
+    expect(EmailItemsGetExistingIds()).toEqual(new Set(["<keep@example.com>"]));
+    const lines = fs
+      .readFileSync(journalPath, "utf8")
+      .split("\n")
+      .filter((l) => l.trim());
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]).messageId).toBe("<keep@example.com>");
+    expect(JSON.parse(lines[0]).subject).toBe("Latest version");
+
+    // A restart re-indexes the compacted journal: the message and its feed
+    // are still there (the pre-fix code left the journal empty here).
+    EmailsDataInit(7, dataDir);
+    expect(EmailItemsGetExistingIds().has("<keep@example.com>")).toBe(true);
+    expect(EmailFeedsListAll()[0].itemCount).toBe(1);
+  });
+
   it("leaves the index unchanged when the purge aborts", async () => {
     seedLargeJournal();
     const before = fs.readFileSync(journalPath);
