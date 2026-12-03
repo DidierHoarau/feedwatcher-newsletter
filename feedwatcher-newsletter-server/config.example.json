@@ -1,0 +1,10 @@
+{
+  "_comment": "Example configuration only. Copy to config.json next to the service and replace every REPLACE_WITH_* value, or use environment variables.",
+  "IMAP_HOST": "imap.example.com",
+  "IMAP_PORT": 993,
+  "IMAP_TLS": true,
+  "IMAP_USER": "REPLACE_WITH_IMAP_USER",
+  "IMAP_PASSWORD": "REPLACE_WITH_IMAP_PASSWORD",
+  "IMAP_MAILBOX": "INBOX",
+  "EMAIL_RETENTION_DAYS": 3
+}

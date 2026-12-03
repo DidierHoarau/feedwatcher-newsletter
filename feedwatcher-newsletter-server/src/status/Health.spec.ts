@@ -112,11 +112,24 @@ describe("HealthGet", () => {
     expect(HealthBannerMessage(health)).toContain("idle connection lost");
   });
 
-  it("stays ok when IDLE is connected despite a recent error", () => {
+  it("reports degraded when IDLE is connected and the last fetch failed", () => {
     ServerStatusRecordFetchSuccess(NOW - MINUTE);
     ServerStatusRecordFetchError("transient error", NOW);
     idleMock.mockReturnValue({ enabled: true, connected: true });
-    expect(HealthGet(config, NOW).status).toBe("ok");
+    const health = HealthGet(config, NOW);
+    expect(health.status).toBe("degraded");
+    expect(HealthBannerMessage(health)).toContain("transient error");
+  });
+
+  it("reports degraded when IDLE is enabled but disconnected without a fetch error", () => {
+    ServerStatusRecordFetchSuccess(NOW - MINUTE);
+    idleMock.mockReturnValue({ enabled: true, connected: false });
+    const health = HealthGet(config, NOW);
+    expect(health.status).toBe("degraded");
+    expect(health.lastError).toBeNull();
+    expect(HealthNeedsBanner(health)).toBe(true);
+    expect(HealthBannerMessage(health)).toContain("degraded");
+    expect(HealthBannerMessage(health)).toContain("IDLE");
   });
 
   it("prefers stale over degraded when the success is old", () => {

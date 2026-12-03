@@ -190,7 +190,7 @@ There is no "trusted" pass-through and sanitization cannot be disabled. Only the
 
 ## Dependency audit
 
-`npm audit --omit=dev` is a blocking CI gate on pull requests and on main: an unallowlisted high or critical production advisory fails the build. Exceptions, if ever needed, go to `.github/audit-allowlist.json` with an advisory id, package, scope, expiry date, reason and owner. The IMAP client is the maintained `imapflow`; the transitive `follow-redirects` and `source-map-js` versions are pinned through `overrides` in `feedwatcher-newsletter-server/package.json`.
+`npm audit --omit=dev` is a blocking CI gate on pull requests and on main: an unallowlisted high or critical production advisory fails the build. Exceptions, if ever needed, go to `.github/audit-allowlist.json` with an advisory id, package, scope, expiry date, reason and owner. The IMAP client is the maintained `imapflow`; the transitive `cross-spawn`, `follow-redirects` and `source-map-js` versions are pinned through `overrides` in `feedwatcher-newsletter-server/package.json`. `npm audit` without `--omit=dev` may still list moderate dev-scope-only advisories in the test tooling; those are informational and cannot reach the blocking production gate.
 
 ## HTTP Basic authentication (optional)
 
@@ -206,7 +206,7 @@ With `FEED_PRIVATE_URLS=true` and `FEED_PRIVATE_URLS_STRICT=true`, requests usin
 
 # Configuration
 
-Configuration values can be set via environment variables or through the `config.json` file. Environment variables take precedence over config file values, which take precedence over defaults.
+Configuration values can be set via environment variables or through the `config.json` file. Environment variables take precedence over config file values, which take precedence over defaults. The repository ships an example file, `feedwatcher-newsletter-server/config.example.json`: copy it to `config.json` next to the service (or point `CONFIG_FILE` at it) and replace the `REPLACE_WITH_*` placeholders, or use environment variables and keep the runtime file absent.
 
 ## IMAP
 
@@ -470,7 +470,7 @@ Ingestion health is exposed twice: `/status` is the human-readable page (same au
 
 `GET /status` renders a server-rendered HTML page (no JavaScript, `Cache-Control: no-store`) with the overall ingestion status and the details behind it:
 
-- **Status badge**: `starting` (no fetch completed yet and no error), `ok`, `degraded` (fetch error, or IMAP IDLE enabled but disconnected), or `stale` (the last successful fetch is older than twice the estimated cron interval).
+- **Status badge**: `starting` (no fetch completed yet and no error), `ok`, `degraded` (the most recent fetch failed, whether or not IMAP IDLE is connected, or IMAP IDLE is enabled but disconnected), or `stale` (the last successful fetch is older than twice the estimated cron interval).
 - **Last successful fetch** with its UTC timestamp and age, or "never"; **last error** (one line, truncated) or "None reported.".
 - **IMAP IDLE**: disabled, enabled and connected, or enabled and reconnecting.
 - **Storage**: retained records, UID and UIDVALIDITY, sanitized-body cache entries/bytes, `EMAIL_FETCH_CRON` with the computed staleness threshold, and the 7-day quiet threshold.
@@ -496,10 +496,10 @@ The index page shows a banner linking to `/status` whenever the health is stale 
 ```
 
 - `lastSuccessfulFetchAt` and `lastError` are in-memory and reset on restart; `lastError` is reduced to one line and truncated to 500 characters (no stacks).
-- `lastUid`/`uidvalidity` mirror the durable resume marker `DATA_DIR/last-uid.json`.
+- `lastUid`/`uidvalidity` mirror the durable resume marker `DATA_DIR/last-uid.json`. They are served from memory: the marker is read once from disk at startup and updated on each durable save, so the probe performs no filesystem I/O.
 - `recordCount` is the number of indexed emails (one per unique message id).
 - `idle.enabled` stays `true` while IMAP IDLE is running; `idle.connected` turns `false` while it is waiting to reconnect — a stall detector can compare both.
 - `sanitizedBodyCache` reports the number of entries and the accounted size (UTF-16 code units) of the bounded 32 MiB sanitized-body LRU, so its memory use is observable.
-- The derived `starting`/`ok`/`degraded`/`stale` status shown on `/status` and in the catalogue comes from these fields: a fetch counts as stale when it is older than twice the interval estimated from `EMAIL_FETCH_CRON` (2 hours when the expression cannot be estimated), and ingestion is degraded when the last fetch failed or IMAP IDLE is enabled but disconnected.
+- The derived `starting`/`ok`/`degraded`/`stale` status shown on `/status` and in the catalogue comes from these fields: a fetch counts as stale when it is older than twice the interval estimated from `EMAIL_FETCH_CRON` (2 hours when the expression cannot be estimated), and ingestion is degraded when the most recent fetch failed (whether or not IMAP IDLE is connected) or IMAP IDLE is enabled but disconnected.
 
 `/api/status` only becomes reachable after `DATA_DIR` has been read and indexed, because the server loads the journal before it starts listening, so a successful probe never observes a half-built index. `lastSuccessfulFetchAt` stays `null` until the first fetch completes, which distinguishes "index ready, first fetch pending" from a completed first ingestion.

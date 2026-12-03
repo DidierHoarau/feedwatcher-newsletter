@@ -5,3 +5,4 @@
 node_modules/
 coverage
 /env-dev.js
+feedwatcher-newsletter-server/config.json

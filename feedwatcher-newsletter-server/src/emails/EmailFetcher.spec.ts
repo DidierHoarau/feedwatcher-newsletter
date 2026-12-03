@@ -172,10 +172,7 @@ function lastImap(): any {
 }
 
 function seedUidState(uid: number, uidvalidity: number): void {
-  fs.writeFileSync(
-    path.join(dataDir, "last-uid.json"),
-    JSON.stringify({ uid, uidvalidity }),
-  );
+  EmailDataSetUidState(uid, uidvalidity);
 }
 
 // `dateHeader` defaults to a fixed past date; pass a value to control it and
@@ -298,6 +295,7 @@ describe("EmailFetcherFetchEmails", () => {
 
   it("adopts the mailbox UIDVALIDITY for a legacy marker without resetting the UID", async () => {
     fs.writeFileSync(path.join(dataDir, "last-uid.txt"), "10");
+    EmailsDataInit(7, dataDir);
     FakeImapFlow.script = {
       box: { uidValidity: 7 },
       searchResults: [11],

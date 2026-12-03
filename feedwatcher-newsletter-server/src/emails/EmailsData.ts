@@ -43,6 +43,10 @@ let retentionDays = 3;
 let journalFilePath = "";
 let legacyFilePath = "";
 
+// Resume marker kept in memory: read once at init and updated write-through on
+// every durable save, so the readiness probe resolves it without any FS I/O.
+let uidState: EmailUidState = { uid: 0, uidvalidity: 0 };
+
 // Storage shape observed at init, before legacy migration creates files: an
 // empty data directory after startup is the symptom of a missing/unmounted
 // persistent volume and is surfaced as a health signal.
@@ -235,6 +239,7 @@ export function EmailsDataInit(
   feedMutationAtMs = new Map();
   loggedCollisions = new Set();
   SanitizedBodyCacheReset();
+  uidState = readUidStateFromDisk();
   let recordCount = 0;
   walkJournalLines((item) => {
     indexRecord(item);
@@ -693,7 +698,7 @@ function getUidStateFilePath(): string {
   return path.join(path.dirname(journalFilePath), "last-uid.json");
 }
 
-export function EmailDataGetUidState(): EmailUidState {
+function readUidStateFromDisk(): EmailUidState {
   const jsonPath = getUidStateFilePath();
   try {
     if (fse.existsSync(jsonPath)) {
@@ -724,6 +729,12 @@ export function EmailDataGetUidState(): EmailUidState {
   return { uid: 0, uidvalidity: 0 };
 }
 
+// Pure in-memory read: the marker is loaded once at init and updated on every
+// durable save, so callers such as the /api/status probe never touch the disk.
+export function EmailDataGetUidState(): EmailUidState {
+  return { ...uidState };
+}
+
 export function EmailDataSetUidState(uid: number, uidvalidity: number): void {
   const jsonPath = getUidStateFilePath();
   const tmpPath = `${jsonPath}.tmp`;
@@ -737,6 +748,9 @@ export function EmailDataSetUidState(uid: number, uidvalidity: number): void {
       fse.closeSync(fd);
     }
     fse.renameSync(tmpPath, jsonPath);
+    // Only a durable rename updates the cache: a failed write must not make
+    // the probe report a marker that will not survive a restart.
+    uidState = { uid, uidvalidity };
   } catch (err) {
     try {
       fse.unlinkSync(tmpPath);

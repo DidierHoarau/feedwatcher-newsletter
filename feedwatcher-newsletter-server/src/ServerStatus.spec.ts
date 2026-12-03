@@ -83,6 +83,19 @@ describe("ServerStatusGet", () => {
     expect(status.recordCount).toBe(2);
   });
 
+  it("reports the UID marker from memory without re-reading the file", () => {
+    EmailDataSetUidState(12, 7);
+    // Change the marker on disk without a durable save: the probe must keep
+    // serving the cached values instead of touching the filesystem.
+    fs.writeFileSync(
+      path.join(dataDir, "last-uid.json"),
+      JSON.stringify({ uid: 99, uidvalidity: 42 }),
+    );
+    const status = ServerStatusGet();
+    expect(status.lastUid).toBe(12);
+    expect(status.uidvalidity).toBe(7);
+  });
+
   it("reports the sanitized-body cache size", () => {
     const item = makeItem();
     EmailItemsBatchSave([item]);
