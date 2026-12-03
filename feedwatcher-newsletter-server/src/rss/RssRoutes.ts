@@ -172,6 +172,9 @@ export class RssRoutes {
           reply.code(404);
           return reply.send({ error: "Feed not found" });
         }
+        // Built from PUBLIC_URL when configured, so a redirect survives a
+        // reverse-proxy sub-path instead of a hard-coded /rss/ prefix.
+        const baseUrl = FeedListingGetBaseUrl(this.config, request);
         const finalFeedId = FeedSettingsResolveMergeTarget(resolved.feedId);
         if (finalFeedId !== resolved.feedId) {
           if (FeedSettingsIsHidden(finalFeedId)) {
@@ -187,12 +190,11 @@ export class RssRoutes {
           reply.code(302);
           reply.header(
             "Location",
-            `/rss/${FeedIdentityGetFeedUrlId(finalFeedId)}`,
+            `${baseUrl}/rss/${FeedIdentityGetFeedUrlId(finalFeedId)}`,
           );
           return reply.send();
         }
 
-        const baseUrl = FeedListingGetBaseUrl(this.config, request);
         const stripTrackingPixels = FeedSettingsGetStripTrackingPixels(
           finalFeedId,
           this.config.EMAIL_STRIP_TRACKING_PIXELS,
@@ -261,6 +263,7 @@ export class RssRoutes {
           reply.code(404);
           return reply.send({ error: "Feed not found" });
         }
+        const baseUrl = FeedListingGetBaseUrl(this.config, request);
         const finalFeedId = FeedSettingsResolveMergeTarget(resolved.feedId);
         if (finalFeedId !== resolved.feedId) {
           if (FeedSettingsIsHidden(finalFeedId)) {
@@ -274,7 +277,7 @@ export class RssRoutes {
           reply.code(302);
           reply.header(
             "Location",
-            `/rss/${FeedIdentityGetFeedUrlId(finalFeedId)}/archive`,
+            `${baseUrl}/rss/${FeedIdentityGetFeedUrlId(finalFeedId)}/archive`,
           );
           return reply.send();
         }
@@ -284,7 +287,6 @@ export class RssRoutes {
           reply.code(404);
           return reply.send({ error: "Feed not found" });
         }
-        const baseUrl = FeedListingGetBaseUrl(this.config, request);
         const feedUrl = `${baseUrl}/rss/${FeedIdentityGetFeedUrlId(finalFeedId)}`;
         const stripTrackingPixels = FeedSettingsGetStripTrackingPixels(
           finalFeedId,

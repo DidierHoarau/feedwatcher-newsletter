@@ -8,6 +8,13 @@ import { SanitizedBodyCacheGet } from "./SanitizedBodyCache";
 
 const FEED_TTL_MINUTES = 60;
 
+// content:encoded is wrapped in CDATA by the rss/xml serializer, where a literal
+// `]]>` would close the section early and break the feed. `&#62;` is an HTML text
+// entity, so a reader's HTML renderer still shows `>` while the XML stays valid.
+function escapeCdataTerminator(value: string): string {
+  return value.replace(/]]>/g, "]]&#62;");
+}
+
 export function RssFeedGeneratorBuildFeedById(
   context: Span,
   id: string,
@@ -66,7 +73,7 @@ export function RssFeedGeneratorBuildFeedById(
         // the stored value for provenance.
         date: EmailItemGetEffectiveDateReceived(email),
         custom_elements: [
-          { "content:encoded": { _cdata: sanitizedBody.html } },
+          { "content:encoded": { _cdata: escapeCdataTerminator(sanitizedBody.html) } },
           { "newsletter:messageId": email.messageId },
           { "newsletter:senderName": email.senderName },
           { "newsletter:senderEmail": email.senderEmail },

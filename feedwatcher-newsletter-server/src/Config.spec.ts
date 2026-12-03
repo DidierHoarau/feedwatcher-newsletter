@@ -49,6 +49,15 @@ describe("Config", () => {
     );
   });
 
+  it("keeps HSTS off by default and documents it in the README", () => {
+    expect(new Config().HSTS_ENABLED).toBe(false);
+    const readme = fs.readFileSync(
+      path.resolve(__dirname, "../../README.md"),
+      "utf8",
+    );
+    expect(readme).toMatch(/`HSTS_ENABLED`[^\n]*\|\s*`false`\s*\|/);
+  });
+
   it("defaults the IMAP and fetch timeouts", () => {
     const config = new Config();
     expect(config.IMAP_SOCKET_TIMEOUT_MS).toBe(120000);

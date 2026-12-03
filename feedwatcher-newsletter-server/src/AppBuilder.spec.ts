@@ -1476,6 +1476,22 @@ describe("security headers", () => {
     );
   });
 
+  it("omits HSTS by default and sends it when enabled", async () => {
+    const off = await build(makeConfig()).inject({
+      method: "GET",
+      url: "/api/status",
+    });
+    expect(off.headers["strict-transport-security"]).toBeUndefined();
+
+    const on = await build(makeConfig({ HSTS_ENABLED: true })).inject({
+      method: "GET",
+      url: "/api/status",
+    });
+    expect(on.headers["strict-transport-security"]).toBe(
+      "max-age=31536000",
+    );
+  });
+
   it("serves the email view with the same CSP", async () => {
     const response = await build(makeConfig()).inject({
       method: "GET",

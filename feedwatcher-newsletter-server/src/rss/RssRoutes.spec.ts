@@ -515,11 +515,13 @@ describe("feed settings: hidden and merged feeds", () => {
       url: `/rss/${sourceUrlId}`,
     });
     expect(feed.statusCode).toBe(302);
-    expect(feed.headers.location).toBe(`/rss/${targetUrlId}`);
+    expect(feed.headers.location).toBe(
+      `http://localhost:80/rss/${targetUrlId}`,
+    );
 
     const followed = await fastify.inject({
       method: "GET",
-      url: String(feed.headers.location),
+      url: new URL(String(feed.headers.location)).pathname,
     });
     expect(followed.statusCode).toBe(200);
     expect(followed.body).toContain("Daily issue");
@@ -530,7 +532,38 @@ describe("feed settings: hidden and merged feeds", () => {
       url: `/rss/${sourceUrlId}/archive`,
     });
     expect(archive.statusCode).toBe(302);
-    expect(archive.headers.location).toBe(`/rss/${targetUrlId}/archive`);
+    expect(archive.headers.location).toBe(
+      `http://localhost:80/rss/${targetUrlId}/archive`,
+    );
+  });
+
+  it("builds redirects from PUBLIC_URL so a sub-path proxy works", async () => {
+    seedBrew();
+    FeedSettingsSave({
+      version: 1,
+      feeds: { morningbrew: { mergeInto: "thedaily" } },
+    });
+    config.PUBLIC_URL = "https://example.com/newsletters/";
+    const sourceUrlId = FeedIdentityGetFeedUrlId("morningbrew");
+    const targetUrlId = FeedIdentityGetFeedUrlId("thedaily");
+
+    const feed = await fastify.inject({
+      method: "GET",
+      url: `/rss/${sourceUrlId}`,
+    });
+    expect(feed.statusCode).toBe(302);
+    expect(feed.headers.location).toBe(
+      `https://example.com/newsletters/rss/${targetUrlId}`,
+    );
+
+    const archive = await fastify.inject({
+      method: "GET",
+      url: `/rss/${sourceUrlId}/archive`,
+    });
+    expect(archive.statusCode).toBe(302);
+    expect(archive.headers.location).toBe(
+      `https://example.com/newsletters/rss/${targetUrlId}/archive`,
+    );
   });
 
   it("returns 404 for a source whose final merge target is hidden", async () => {
