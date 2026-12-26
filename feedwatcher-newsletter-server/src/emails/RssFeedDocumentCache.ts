@@ -5,8 +5,10 @@ import { HttpConditionalEtag } from "../rss/HttpConditional";
 // and re-hashing the XML, so its cost tracks the served window, not the
 // retained feed size. Entries are keyed by everything that changes the document
 // (feed, base URL, sanitizer flags, served window, content timestamp), so a
-// changed key never returns a stale document.
-export const RSS_FEED_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+// changed key never returns a stale document. 64 MiB holds the measured working
+// set of all retained feeds (~30 feeds, ~63 MB) without eviction thrash, still
+// bounded by the entry count.
+export const RSS_FEED_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 export const RSS_FEED_CACHE_MAX_ENTRIES = 128;
 
 export interface RssFeedDocument {

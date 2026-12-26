@@ -49,7 +49,7 @@ export class Config extends ConfigBase {
   // Catch-up: max emails to process within a single run, across successive
   // batches, so a backlog larger than the batch size drains instead of
   // progressing one batch per run
-  public EMAIL_FETCH_RUN_BUDGET = 2000;
+  public EMAIL_FETCH_RUN_BUDGET = 500;
 
   // Retry: attempts for transient IMAP failures within one cycle
   public EMAIL_FETCH_RETRIES = 2;
@@ -60,7 +60,7 @@ export class Config extends ConfigBase {
   // activity. 0 disables the corresponding timeout.
   public IMAP_SOCKET_TIMEOUT_MS = 120000;
   public IMAP_IDLE_SOCKET_TIMEOUT_MS = 600000;
-  public EMAIL_FETCH_DEADLINE_MS = 300000;
+  public EMAIL_FETCH_DEADLINE_MS = 120000;
 
   // IDLE: keep a long-lived IMAP connection for near-real-time ingestion,
   // with the cron schedule kept as fallback

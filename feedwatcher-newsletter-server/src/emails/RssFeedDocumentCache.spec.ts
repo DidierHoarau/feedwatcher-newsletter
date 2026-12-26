@@ -84,7 +84,8 @@ describe("RssFeedDocumentCache", () => {
   });
 
   it("evicts the oldest document when the byte budget is exceeded", () => {
-    const doc = "x".repeat(17 * 1024 * 1024);
+    // Two documents each just over half the budget exceed it together.
+    const doc = "x".repeat(Math.floor(RSS_FEED_CACHE_MAX_BYTES / 2) + 1);
     RssFeedDocumentCachePut("a", doc);
     RssFeedDocumentCachePut("b", doc);
 

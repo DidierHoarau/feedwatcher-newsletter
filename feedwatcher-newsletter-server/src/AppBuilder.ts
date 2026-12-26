@@ -14,7 +14,11 @@ import { StatusRoutes } from "./status/StatusRoutes";
 import { UrlPathRedactionRegisterHook } from "./UrlPathRedaction";
 
 export function buildApp(config: Config): FastifyInstance {
-  const fastify = Fastify({ trustProxy: config.TRUST_PROXY });
+  const fastify = Fastify({
+    trustProxy: config.TRUST_PROXY,
+    requestTimeout: 30000,
+    connectionTimeout: 30000,
+  });
 
   // Security headers are registered before the routes so every response,
   // including /api/status, carries them.

@@ -33,4 +33,4 @@ RUN mkdir -p /data && chown node:node /data
 
 USER node
 
-CMD [ "node", "dist/App.js" ]
+CMD [ "node", "--max-old-space-size=768", "dist/App.js" ]

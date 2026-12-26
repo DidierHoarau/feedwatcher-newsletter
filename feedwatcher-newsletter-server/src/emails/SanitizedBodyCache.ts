@@ -3,10 +3,10 @@ import type { EmailItem } from "./EmailFetcher";
 
 // Bounded LRU of sanitized email bodies, shared by feed builds and the /view
 // pages so a body is sanitized (and summarized) once per sanitizer
-// configuration instead of on every poll. The bound keeps the cache far below
+// configuration instead of on every poll. The bound keeps the cache well below
 // the 1 GiB container limit: entries are accounted as UTF-16 code units, i.e.
-// roughly twice their heap footprint.
-export const SANITIZED_BODY_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+// roughly twice their heap footprint (~32 MB heap for 64 MiB accounted).
+export const SANITIZED_BODY_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 
 // Bump whenever the sanitizer options change so stale entries are never served.
 const CACHE_KEY_VERSION = 4;
