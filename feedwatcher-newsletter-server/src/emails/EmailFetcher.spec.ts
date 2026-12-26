@@ -161,8 +161,8 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     IMAP_MAILBOX: "INBOX",
     IMAP_SOCKET_TIMEOUT_MS: 120000,
     EMAIL_FETCH_BATCH_SIZE: 200,
-    EMAIL_FETCH_RUN_BUDGET: 2000,
-    EMAIL_FETCH_DEADLINE_MS: 300000,
+    EMAIL_FETCH_RUN_BUDGET: 500,
+    EMAIL_FETCH_DEADLINE_MS: 120000,
     ...overrides,
   });
 }
@@ -222,14 +222,19 @@ describe("EmailFetcherFetchEmails", () => {
       searchResults: [1, 2],
       messages: [rawEmail(1, "<m1@example.com>"), rawEmail(2, "<m2@example.com>")],
     };
+    const before = Date.now();
     await EmailFetcherFetchEmails(contextSpan, makeConfig());
+    const after = Date.now();
 
     const imap = lastImap();
     expect(imap.options.socketTimeout).toBe(120000);
     expect(imap.options.disableAutoIdle).toBe(true);
     // No tls override: Node's default certificate verification applies.
     expect(imap.options.tls).toBeUndefined();
-    expect(imap.searches).toEqual([{ all: true }]);
+    expect(imap.searches).toEqual([{ since: expect.any(Date) }]);
+    const since = (imap.searches[0] as { since: Date }).since.getTime();
+    expect(since).toBeGreaterThanOrEqual(before - 4 * 86_400_000);
+    expect(since).toBeLessThanOrEqual(after - 4 * 86_400_000);
     expect(imap.searchOptions).toEqual({ uid: true });
     expect(imap.fetches).toEqual([[1, 2]]);
     expect(imap.fetchQuery).toEqual({ uid: true, source: true });
@@ -319,11 +324,31 @@ describe("EmailFetcherFetchEmails", () => {
     await EmailFetcherFetchEmails(contextSpan, makeConfig());
 
     const imap = lastImap();
-    expect(imap.searches).toEqual([{ all: true }]);
+    expect(imap.searches).toEqual([{ since: expect.any(Date) }]);
     expect(imap.fetches).toEqual([[3, 11]]);
     expect(setUidStateMock).toHaveBeenCalledWith(0, 222);
     expect(setUidStateMock).toHaveBeenCalledWith(11, 222);
     expect(EmailDataGetUidState()).toEqual({ uid: 11, uidvalidity: 222 });
+  });
+
+  it("falls back to a full mailbox search when the SINCE search fails", async () => {
+    FakeImapFlow.script = {
+      box: { uidValidity: 1 },
+      searchErrors: [new Error("SINCE search not supported")],
+      searchResults: [1],
+      messages: [rawEmail(1, "<m1@example.com>")],
+    };
+
+    await EmailFetcherFetchEmails(contextSpan, makeConfig());
+
+    const imap = lastImap();
+    expect(imap.searches).toEqual([{ since: expect.any(Date) }, { all: true }]);
+    expect(imap.fetches).toEqual([[1]]);
+    expect(EmailDataGetUidState()).toEqual({ uid: 1, uidvalidity: 1 });
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("SINCE search failed"),
+      expect.anything(),
+    );
   });
 
   it("adopts the mailbox UIDVALIDITY for a legacy marker without resetting the UID", async () => {

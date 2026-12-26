@@ -180,12 +180,28 @@ export async function EmailFetcherFetchEmails(
           }
         }
 
-        const newUids = await searchNewUids(client, lastUid, span);
+        // A first run (or a UIDVALIDITY reset) only scans recent mail so a
+        // fresh start does not ingest a years-long mailbox archive.
+        const retentionDaysRaw = Number(config.EMAIL_RETENTION_DAYS);
+        const retentionDays = Number.isFinite(retentionDaysRaw)
+          ? retentionDaysRaw
+          : 3;
+        const initialSince = new Date(
+          Date.now() - (retentionDays + 1) * 86_400_000,
+        );
+        const newUids = await searchNewUids(
+          client,
+          lastUid,
+          initialSince,
+          span,
+        );
         if (settled) return;
 
         if (newUids.length === 0) {
           logger.info(
-            lastUid > 0 ? "No new emails since last fetch" : "No emails found",
+            lastUid > 0
+              ? "No new emails since last fetch"
+              : `No emails found since ${initialSince.toISOString()}`,
             span,
           );
         } else {
@@ -278,6 +294,7 @@ export async function EmailFetcherFetchEmails(
 async function searchNewUids(
   client: ImapFlow,
   lastUid: number,
+  initialSince: Date,
   span: Span,
 ): Promise<number[]> {
   const filterAndSort = (uids: number[] | false | undefined): number[] =>
@@ -289,7 +306,17 @@ async function searchNewUids(
     filterAndSort(await client.search({ all: true }, { uid: true }));
 
   if (lastUid <= 0) {
-    return searchAll();
+    try {
+      return filterAndSort(
+        await client.search({ since: initialSince }, { uid: true }),
+      );
+    } catch {
+      logger.warn(
+        `SINCE search failed, falling back to a full mailbox search`,
+        span,
+      );
+      return searchAll();
+    }
   }
   try {
     const uids = await client.search(

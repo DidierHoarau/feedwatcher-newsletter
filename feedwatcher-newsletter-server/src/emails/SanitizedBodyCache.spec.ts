@@ -102,7 +102,7 @@ describe("SanitizedBodyCacheGet", () => {
 
 describe("SanitizedBodyCache bounds", () => {
   it("evicts the least recently used entry when over the byte bound", () => {
-    // Each entry accounts ~2 * 5.7M chars; three exceed the 32 MiB bound.
+    // Each entry accounts ~2 * 10.7M chars; three exceed the 64 MiB bound.
     const chars = Math.ceil(SANITIZED_BODY_CACHE_MAX_BYTES / 6);
     const itemA = makeItem({
       id: "aaaaaaaa-1111-4111-8111-111111111111",

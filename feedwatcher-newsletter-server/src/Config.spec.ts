@@ -62,7 +62,8 @@ describe("Config", () => {
     const config = new Config();
     expect(config.IMAP_SOCKET_TIMEOUT_MS).toBe(120000);
     expect(config.IMAP_IDLE_SOCKET_TIMEOUT_MS).toBe(600000);
-    expect(config.EMAIL_FETCH_DEADLINE_MS).toBe(300000);
+    expect(config.EMAIL_FETCH_DEADLINE_MS).toBe(120000);
+    expect(config.EMAIL_FETCH_RUN_BUDGET).toBe(500);
   });
 
   it("disables authentication, strict private URLs and proxy trust by default", () => {
